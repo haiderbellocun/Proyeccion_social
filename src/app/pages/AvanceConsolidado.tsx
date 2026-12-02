@@ -1,9 +1,10 @@
 // Seguimiento operativo (ruta /admin/avance): qué hace cada docente, en qué iniciativas, qué debe entregar, qué está atrasado y cuánto avanzó.
 // Lee GET /admin/seguimiento (tarjetas, tabla, gráficos y opciones de filtro) y GET /admin/seguimiento/docentes/:id (detalle). Todas las cifras
 // salen del servidor con las fórmulas oficiales (calcularMetricas); aquí no se recalcula ningún porcentaje.
+import { puede } from "../config/auth";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
-import { AnaPagina, ApiladaH, ColumnasAgrupadas, Figura, FilasBala, Indicadores, Leyenda, n0, pct, type Categoria } from "../components/b2/charts-b2";
+import { AnaPagina, ApiladaH, ColumnasAgrupadas, Figura, FilasBala, Indicadores, Leyenda, LineasAcumuladas, n0, pct, type Categoria, type PuntoAcumulado } from "../components/b2/charts-b2";
 import { Barra, Buscar, Chips, DataTable, ErrorCarga, Filtro, Tag, fechaCorta, type Col } from "../components/b2/admin-ui";
 import { Bullet } from "../components/b2/Bullet";
 import { IRefrescar, ISeguimiento } from "../components/b2/icons";
@@ -11,6 +12,7 @@ import { Dl, Estado, type Kind } from "../components/b2/ui";
 import { API_BASE, apiFetch as fetch } from "../config/api";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { notify } from "../lib/notify";
+import { etiquetaSemestre, guardarSemestreConsulta, semestreInicial, type SemestreDetalle } from "../lib/semestreConsulta";
 import { semaforoConfig, type Semaforo } from "../data/matrizConstants";
 import "../components/b2/b2-ana-avance.css";
 import "../components/b2/b2-seguimiento.css";
@@ -25,16 +27,33 @@ interface MetricasSemestre {
 interface FilaDocente {
   id: number; nombre: string; programa_id: number | null; programa: string; escuela: string | null; regional: string | null; grupo_id: number | null; grupo_nombre: string | null;
   tipo_docente: "ANTIGUO" | "NUEVO"; estado_usuario: string; iniciativas: { id: number; titulo: string; tipo: string }[];
+  responsables?: Responsables | null;
   periodo: { programados: number; reportados: number; aprobados: number; pendientes: number; vencidos: number; observados: number; por_revisar: number; pct_reportado: Pct; pct_aprobado: Pct; enviados_fuera_del_periodo: number };
   semestre: MetricasSemestre;
   proxima_accion: { plantilla_id: number; entregable_id: number | null; entregable: string; semana: number; fecha_fin: string; vencido: boolean; estado: string; iniciativa_titulo: string | null } | null;
   ultimo_envio: string | null;
+}
+interface RespRef { id: number; nombre: string; estado: string }
+interface Responsables { analista: RespRef | null; gestor: RespRef | null; pasante: RespRef | null }
+interface FilaResponsable {
+  responsable: RespRef | null; docentes: number; iniciativas: number; programados: number; pendientes: number; vencidos: number; en_revision: number;
+  aprobados: number; observados: number; avance_real_pct: Pct; avance_esperado_pct: Pct; brecha_pp: Pct;
+}
+interface AvanceAcumulado {
+  total_semestre: number; total_semanas: number | null; estado_periodo: "en_curso" | "cerrado" | "futuro" | "sin_calendario"; semana_actual: number | null;
+  semana_corte: number | null; fecha_corte: string | null; corte_futuro?: boolean; sin_datos: boolean; motivo: string | null;
+  real_pct?: Pct; reportado_pct?: Pct; esperado_pct?: Pct; brecha_pp?: Pct; aprobados_acumulados?: number | null; reportados_acumulados?: number | null; esperados_acumulados?: number;
+  programados_a_la_fecha?: number; de_programados?: { aprobados: number; en_revision: number; pendientes: number; vencidos: number };
+  tendencia?: { delta_pp: number; sentido: "mejora" | "retrasa" | "se_mantiene"; comparada_con_semana: number } | null;
 }
 interface Periodo { tipo: "semana" | "mes" | "semana_mes" | "semestre"; semana: number | null; mes: string | null; desde: string | null; hasta: string | null; etiqueta: string; origen: string }
 interface Payload {
   semestre: { codigo: string | null; activo: boolean; calendario: { fecha_inicio: string; fecha_fin: string; num_semanas: number } | null };
   hoy: string; periodo: Periodo; definiciones: Record<string, string>;
   semana_actual: { numero: number | null; estado: string };
+  avance_acumulado?: AvanceAcumulado;
+  por_responsable?: { analista: FilaResponsable[] | null; gestor: FilaResponsable[] | null };
+  alcance_usuario?: "global" | "asignados";
   tarjetas: {
     docentes: number; docentes_visibles_en_tabla: number; docentes_con_pendientes: number;
     periodo: { etiqueta: string; programados: number; reportados: number; aprobados: number; pendientes: number; vencidos: number; pct_reportado: Pct; pct_aprobado: Pct; sin_programados: boolean; enviados_fuera_del_periodo: number };
@@ -43,6 +62,7 @@ interface Payload {
   };
   graficos: {
     evolucion_semanal: { semana: number; mes: string | null; programados: number; reportados: number; aprobados: number; pct_reportado: Pct; pct_aprobado: Pct }[];
+    evolucion_acumulada?: (PuntoAcumulado & { programados_semana: number; aprobados_acumulados: number | null; esperados_acumulados: number; reportado_pct: Pct })[];
     por_grupo: { id: number; nombre: string; docentes: number; total: number; reportados: number; aprobados: number; pct_reportado: Pct; pct_aprobado: Pct; pct_esperado: Pct; brecha_pct: Pct; vencidos: number; seleccionado: boolean }[];
     estado_entregables: { total: number; no_iniciados: number; borradores: number; enviados: number; observados: number; aprobados: number; de_los_cuales_vencidos: number };
   };
@@ -51,6 +71,7 @@ interface Payload {
     semanas: { numero: number; desde: string; hasta: string; actual: boolean; programados: number; mes: string | null }[];
     meses: string[]; grupos: { id: number; nombre: string }[]; programas: { id: number; nombre: string }[]; escuelas: { id: number; nombre: string }[];
     iniciativas: { id: number; titulo: string; tipo: string }[]; tipos_iniciativa: string[]; docentes: { id: number; nombre: string }[];
+    analistas?: { id: number; nombre: string }[]; gestores?: { id: number; nombre: string }[];
   };
   docentes_sin_grupo: number; avisos: string[];
   alcance?: { advertencias?: string[] };
@@ -61,9 +82,13 @@ interface Entregable {
   iniciativa: { id: number; titulo: string; tipo: string; relacion: "demostrada" | "sugerida_por_nombre" | "ninguna" } | null; evidencias: string[]; requiere_evidencia: boolean; en_periodo: boolean;
 }
 interface Detalle {
-  docente: { id: number; nombre: string; correo: string; estado_usuario: string; programa: string | null; escuela: string | null; regional: string | null; grupo_id: number | null; grupo_nombre: string | null; tipo_docente: string };
+  docente: {
+    id: number; nombre: string; correo: string; estado_usuario: string; programa: string | null; escuela: string | null; regional: string | null; grupo_id: number | null; grupo_nombre: string | null; tipo_docente: string;
+    documento?: { tipo: string; numero: string; completo: boolean } | null; responsables?: Responsables | null;
+  };
   semestre: { codigo: string | null }; sin_matriz: boolean; motivo_sin_matriz: string | null; periodo: Periodo;
   general: MetricasSemestre;
+  avance_acumulado?: AvanceAcumulado;
   periodo_detalle: { programados: number; reportados: number; aprobados: number; pendientes: number; vencidos: number; observados: number; por_revisar: number; pct_reportado: Pct; pct_aprobado: Pct; sin_programados: boolean; enviados_fuera_del_periodo: { entregable: string; semana_programada: number; fecha_primer_envio: string; estado: string }[] };
   iniciativas: { id: number; titulo: string; tipo: string; rol: "responsable" | "colaborador"; entregables_vinculados: number; reportados: number; aprobados: number; observados: number; pendientes_revision: number; pendientes: number; vencidos: number; aprobados_de_vinculados_pct: Pct }[];
   sin_iniciativa_demostrable: { titulo: string; nota: string; total: number; reportados: number; aprobados: number; sugeridos_por_nombre: number };
@@ -118,12 +143,108 @@ const GRUPOS_DETALLE: { id: string; titulo: string; ver: (e: Entregable) => bool
   { id: "aprobados", titulo: "Aprobados", ver: (e) => e.estado === "aprobado", abierto: false },
 ];
 
+const TEXTO_TENDENCIA: Record<"mejora" | "retrasa" | "se_mantiene", string> = { mejora: "mejora", retrasa: "se retrasa", se_mantiene: "se mantiene" };
+
+/** R4 · Avance acumulado del semestre hasta la semana de corte. Todas las cifras vienen del servidor (avance_acumulado / evolucion_acumulada). */
+function SeccionAcumulado({ a, serie, definiciones, filtrado }: { a: AvanceAcumulado; serie: NonNullable<Payload["graficos"]["evolucion_acumulada"]>; definiciones: Record<string, string>; filtrado: boolean }) {
+  const cerrado = a.estado_periodo === "cerrado";
+  const encab = a.semana_corte == null
+    ? null
+    : `Hasta la semana ${a.semana_corte}${a.total_semanas ? ` de ${a.total_semanas}` : ""}${a.fecha_corte ? ` · corte ${fecha(a.fecha_corte)}` : ""}${a.semana_actual != null && a.semana_corte === a.semana_actual ? " · semana en curso" : ""}`;
+  const t = a.tendencia;
+  const dp = a.de_programados;
+  return (
+    <section className="b2-ana-sec" aria-label="Avance acumulado del semestre">
+      <h2>Avance acumulado del semestre</h2>
+      <p className="b2-seg-per">
+        {encab ? <b>{encab}</b> : <b>Sin semana de corte</b>}
+        {cerrado && <> <Tag tono="neutro">Semestre cerrado</Tag></>}
+        {a.estado_periodo === "futuro" && <> <Tag tono="aviso">Semestre futuro</Tag></>}
+        {filtrado && <> <Tag tono="aviso">Indicadores (filtrado)</Tag></>}
+      </p>
+      {a.sin_datos || a.semana_corte == null ? (
+        <p className="b2-seg-sin" role="status">{a.motivo ?? "No hay entregables programados para esta selección."}</p>
+      ) : (
+        <>
+          <div className="b2-seg-cards-acum"><Indicadores items={[
+            { k: "Avance real", v: pct(a.real_pct), sub: `${n0(a.aprobados_acumulados)} de ${n0(a.total_semestre)} aprobados`, titulo: definiciones.avance_real_acumulado },
+            { k: "Esperado a la fecha", v: pct(a.esperado_pct), sub: `${n0(a.esperados_acumulados)} de ${n0(a.total_semestre)} con límite hasta el corte`, titulo: definiciones.avance_esperado_acumulado },
+            { k: "Diferencia", v: pp(a.brecha_pp), alerta: (a.brecha_pp ?? 0) < 0, sub: t ? `${TEXTO_TENDENCIA[t.sentido]} frente a S${t.comparada_con_semana} (${pp(t.delta_pp)})` : "sin semana previa para comparar", titulo: definiciones.brecha_acumulada },
+            { k: "Programados a la fecha", v: n0(a.programados_a_la_fecha), sub: `semanas 1 a ${a.semana_corte}`, titulo: definiciones.programados_a_la_fecha },
+            { k: "Aprobados", v: n0(dp?.aprobados), sub: "de los programados", titulo: definiciones.programados_a_la_fecha },
+            { k: "En revisión", v: n0(dp?.en_revision), sub: "de los programados", titulo: definiciones.programados_a_la_fecha },
+            { k: "Pendientes", v: n0(dp?.pendientes), sub: "sin vencer", titulo: definiciones.programados_a_la_fecha },
+            { k: "Vencidos", v: n0(dp?.vencidos), alerta: (dp?.vencidos ?? 0) > 0, sub: "de los programados", titulo: definiciones.vencidos },
+          ]} /></div>
+          <Figura
+            pregunta="¿El cumplimiento mejora, se mantiene o se retrasa?"
+            nota="Avance real (aprobado acumulado) frente al esperado acumulado al cierre de cada semana; la semana en curso se corta hoy. Las semanas futuras solo muestran el esperado."
+            vacio={serie.length === 0 ? "El semestre no tiene calendario configurado." : undefined}
+            tabla={{ cabeceras: ["Semana", "Corte", "Real", "Esperado", "Diferencia"], filas: serie.map((p) => [`S${p.semana}${p.futuro ? " (futura)" : ""}`, fecha(p.corte), pct(p.real_pct), pct(p.esperado_pct), pp(p.brecha_pp)]) }}
+          >
+            <ul className="b2-leg-la" aria-label="Leyenda">
+              <li><i className="b2-la-sw" aria-hidden="true" />Avance real acumulado (línea continua)</li>
+              <li><i className="b2-la-sw b2-la-sw-esp" aria-hidden="true" />Avance esperado acumulado (línea discontinua)</li>
+            </ul>
+            <LineasAcumuladas puntos={serie} semanaCorte={a.semana_corte} etiqueta="Evolución semanal acumulada: avance real frente a esperado" />
+          </Figura>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** R5 · Resumen por analista. Cada docente tiene a lo sumo un analista vigente: las filas suman la población (sin doble conteo). */
+function ResumenResponsables({ filas, seleccionado, onElegir, filtrado, tipo = "analista" }: { filas: FilaResponsable[]; seleccionado: string; onElegir: (id: string) => void; filtrado: boolean; tipo?: "analista" | "gestor" }) {
+  const T = tipo === "gestor" ? "Gestor" : "Analista";
+  const clave = (f: FilaResponsable) => (f.responsable ? String(f.responsable.id) : "sin");
+  return (
+    <section className="b2-ana-sec" aria-label={`Seguimiento por ${T.toLowerCase()}`}>
+      <h2>Seguimiento por {T.toLowerCase()} {filtrado && <Tag tono="aviso">filtrado</Tag>}</h2>
+      <p className="b2-seg-nota">Estado actual de los entregables del semestre de los docentes de cada {T.toLowerCase()}. Pendientes = sin iniciar, borrador u observados aún sin vencer. Toca una fila para filtrar.</p>
+      <div className="b2-fig-tabla-w">
+        <table className="b2-tabla-datos b2-seg-resp">
+          <thead>
+            <tr>
+              <th scope="col">{T}</th><th scope="col" className="b2-c-num">Docentes</th><th scope="col" className="b2-c-num">Iniciativas</th>
+              <th scope="col" className="b2-c-num">Programados</th><th scope="col" className="b2-c-num">Pendientes</th><th scope="col" className="b2-c-num">Vencidos</th>
+              <th scope="col" className="b2-c-num">En revisión</th><th scope="col" className="b2-c-num">Aprobados</th><th scope="col" className="b2-c-num">Avance</th>
+              <th scope="col" className="b2-c-num">Brecha</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filas.map((f) => {
+              const k = clave(f);
+              return (
+                <tr key={k} data-sel={seleccionado === k || undefined}>
+                  <th scope="row">
+                    <button type="button" className="b2-link" aria-pressed={seleccionado === k} onClick={() => onElegir(k)}>
+                      {f.responsable ? f.responsable.nombre : `Sin ${T.toLowerCase()}`}
+                    </button>
+                    {f.responsable && f.responsable.estado !== "activo" && <> <Tag tono="peligro">inactivo</Tag></>}
+                  </th>
+                  <td className="b2-c-num">{n0(f.docentes)}</td><td className="b2-c-num">{n0(f.iniciativas)}</td><td className="b2-c-num">{n0(f.programados)}</td>
+                  <td className="b2-c-num">{n0(f.pendientes)}</td><td className={`b2-c-num${f.vencidos > 0 ? " b2-neg" : ""}`}>{n0(f.vencidos)}</td>
+                  <td className="b2-c-num">{n0(f.en_revision)}</td><td className="b2-c-num">{n0(f.aprobados)}</td>
+                  <td className="b2-c-num" title={`Esperado ${pct(f.avance_esperado_pct)}`}>{pct(f.avance_real_pct)}</td>
+                  <td className={`b2-c-num${(f.brecha_pp ?? 0) < 0 ? " b2-neg" : ""}`}>{pp(f.brecha_pp)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 const entero = (v: string | null) => (v && Number.isInteger(Number(v)) && Number(v) > 0 ? v : "");
 
 export default function AvanceConsolidado() {
   const navigate = useNavigate();
   const user = useCurrentUser();
-  const isAdmin = user?.rol === "admin";
+  // R3: cualquier perfil con seguimiento.consultar entra; el servidor limita los docentes a su alcance.
+  const isAdmin = puede(user, "seguimiento.consultar");
   const [params, setParams] = useSearchParams();
 
   const [semestre, setSemestre] = useState(() => params.get("semestre") ?? "");
@@ -134,11 +255,16 @@ export default function AvanceConsolidado() {
   const [programaId, setProgramaId] = useState(() => entero(params.get("programa")));
   const [escuelaId, setEscuelaId] = useState(() => entero(params.get("escuela")));
   const [iniciativa, setIniciativa] = useState(() => params.get("iniciativa") ?? "");
+  // R5: filtros por responsable (id o «sin»), conservados en la URL como el resto.
+  const responsableParam = (v: string | null) => (v === "sin" ? "sin" : entero(v));
+  const [analistaId, setAnalistaId] = useState(() => responsableParam(params.get("analista")));
+  const [gestorId, setGestorId] = useState(() => responsableParam(params.get("gestor")));
   const [estado, setEstado] = useState<EstadoFiltro>(() => (ESTADOS.some((e) => e.id === params.get("estado")) ? (params.get("estado") as EstadoFiltro) : "todos"));
   const [buscar, setBuscar] = useState("");
   const [orden, setOrden] = useState<Orden>({ clave: "vencidos", dir: "desc" });
   const [sel, setSel] = useState<number | null>(() => (entero(params.get("detalle")) ? Number(params.get("detalle")) : null));
   const [semestresList, setSemestresList] = useState<string[]>([]);
+  const [semDetalle, setSemDetalle] = useState<Map<string, SemestreDetalle>>(new Map());
   const [semestresListos, setSemestresListos] = useState(false);
   const [data, setData] = useState<Payload | null>(null);
   // Las opciones de los filtros se conservan mientras llega una respuesta nueva: si desaparecieran, el selector perdería su valor a mitad de un cambio.
@@ -180,6 +306,8 @@ export default function AvanceConsolidado() {
       if (escuelaId) q.set("escuela_id", escuelaId);
       if (iniciativa.startsWith("i:")) q.set("iniciativa_id", iniciativa.slice(2));
       if (iniciativa.startsWith("t:")) q.set("tipo_iniciativa", iniciativa.slice(2));
+      if (analistaId) q.set("analista_id", analistaId);
+      if (gestorId) q.set("gestor_id", gestorId);
       if (estado !== "todos") q.set("estado", estado);
       const res = await fetch(`${API_BASE}/admin/seguimiento?${q.toString()}`, { signal: ctl.signal });
       const json = await res.json().catch(() => ({}));
@@ -197,7 +325,7 @@ export default function AvanceConsolidado() {
     } finally {
       if (mia === solicitud.current) setLoading(false);
     }
-  }, [isAdmin, qsPeriodo, grupoId, docenteId, programaId, escuelaId, iniciativa, estado]);
+  }, [isAdmin, qsPeriodo, grupoId, docenteId, programaId, escuelaId, iniciativa, estado, analistaId, gestorId]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -208,7 +336,8 @@ export default function AvanceConsolidado() {
         const s: string[] = j.semestres || [];
         const activeCode = String(j.activo?.codigo || "");
         setSemestresList(s);
-        if (s.length) setSemestre((prev) => (prev && s.includes(prev) ? prev : activeCode && s.includes(activeCode) ? activeCode : s[0]));
+        setSemDetalle(new Map(((j.detalle ?? []) as SemestreDetalle[]).map((d) => [d.codigo, d])));
+        if (s.length) setSemestre((prev) => semestreInicial(s, activeCode, prev));
       } catch {
         setSemestresList([]);
       } finally {
@@ -230,9 +359,9 @@ export default function AvanceConsolidado() {
     poner("semestre", semestre);
     if (semana === "semestre") q.set("periodo", "semestre"); else poner("semana", semana);
     poner("mes", mes); poner("grupo", grupoId); poner("docente", docenteId); poner("programa", programaId); poner("escuela", escuelaId);
-    poner("iniciativa", iniciativa); if (estado !== "todos") q.set("estado", estado); if (sel != null) q.set("detalle", String(sel));
+    poner("iniciativa", iniciativa); poner("analista", analistaId); poner("gestor", gestorId); if (estado !== "todos") q.set("estado", estado); if (sel != null) q.set("detalle", String(sel));
     setParams(q, { replace: true });
-  }, [semestre, semana, mes, grupoId, docenteId, programaId, escuelaId, iniciativa, estado, sel, semestresListos, setParams]);
+  }, [semestre, semana, mes, grupoId, docenteId, programaId, escuelaId, iniciativa, analistaId, gestorId, estado, sel, semestresListos, setParams]);
 
   // Detalle del docente seleccionado (con su propia protección contra respuestas tardías)
   useEffect(() => {
@@ -283,9 +412,9 @@ export default function AvanceConsolidado() {
     });
   }, [visibles, orden]);
   const alternarOrden = (clave: string) => setOrden((o) => (o.clave === clave ? { clave, dir: o.dir === "asc" ? "desc" : "asc" } : { clave, dir: clave === "nombre" ? "asc" : "desc" }));
-  const hayFiltros = !!(grupoId || docenteId || programaId || escuelaId || iniciativa || mes || semana || estado !== "todos" || buscar.trim());
-  const limpiar = () => { setGrupoId(""); setDocenteId(""); setProgramaId(""); setEscuelaId(""); setIniciativa(""); setMes(""); setSemana(""); setEstado("todos"); setBuscar(""); };
-  const cambiaSemestre = (v: string) => { setOpcPrev(null); setSemestre(v); setGrupoId(""); setDocenteId(""); setProgramaId(""); setEscuelaId(""); setIniciativa(""); setMes(""); setSemana(""); setSel(null); };
+  const hayFiltros = !!(grupoId || docenteId || programaId || escuelaId || iniciativa || analistaId || gestorId || mes || semana || estado !== "todos" || buscar.trim());
+  const limpiar = () => { setGrupoId(""); setDocenteId(""); setProgramaId(""); setEscuelaId(""); setIniciativa(""); setAnalistaId(""); setGestorId(""); setMes(""); setSemana(""); setEstado("todos"); setBuscar(""); };
+  const cambiaSemestre = (v: string) => { guardarSemestreConsulta(v); setOpcPrev(null); setSemestre(v); setGrupoId(""); setDocenteId(""); setProgramaId(""); setEscuelaId(""); setIniciativa(""); setAnalistaId(""); setGestorId(""); setMes(""); setSemana(""); setSel(null); };
 
   /* ───── tabla ───── */
   const cols: Col<FilaDocente>[] = useMemo(() => [
@@ -293,7 +422,16 @@ export default function AvanceConsolidado() {
       id: "docente", titulo: "Docente", ancho: "minmax(150px, 1.4fr)", orden: "nombre",
       celda: (d) => (<><span className="b2-tt" title={d.nombre}>{d.nombre}{d.estado_usuario !== "activo" && <> <Tag>inactivo</Tag></>}</span><span className="b2-sub">{d.programa}{d.escuela ? ` · ${d.escuela}` : ""}</span></>),
     },
-    { id: "grupo", titulo: "Grupo", ancho: "minmax(96px, 1fr)", prioridad: 3, celda: (d) => <span className="b2-tt" title={d.grupo_nombre ?? ""}>{d.grupo_nombre ?? "—"}</span> },
+    {
+      // R5: el analista va como segunda línea del grupo (no agrega una columna: la tabla conserva su ancho en 1280 px).
+      id: "grupo", titulo: "Grupo · analista", ancho: "minmax(96px, 1fr)", prioridad: 3,
+      celda: (d) => (
+        <>
+          <span className="b2-tt" title={d.grupo_nombre ?? ""}>{d.grupo_nombre ?? "—"}</span>
+          {d.responsables && <span className="b2-sub b2-tt" title={d.responsables.gestor ? `Gestor: ${d.responsables.gestor.nombre}` : undefined}>{d.responsables.analista ? d.responsables.analista.nombre : "Sin analista"}</span>}
+        </>
+      ),
+    },
     {
       id: "ini", titulo: "Iniciativas", ancho: "minmax(104px, 1fr)", prioridad: 3,
       celda: (d) => (d.iniciativas.length === 0 ? <span className="b2-muted">Sin iniciativas</span> : (<><span className="b2-tt" title={d.iniciativas.map((i) => `${TIPO_INICIATIVA[i.tipo] ?? i.tipo}: ${i.titulo}`).join("\n")}>{d.iniciativas[0].titulo}</span><span className="b2-sub">{d.iniciativas.length > 1 ? `+${d.iniciativas.length - 1} más` : TIPO_INICIATIVA[d.iniciativas[0].tipo] ?? d.iniciativas[0].tipo}</span></>)),
@@ -315,7 +453,7 @@ export default function AvanceConsolidado() {
   if (!isAdmin) {
     return (
       <AnaPagina titulo="Seguimiento operativo" inspectorAbierto={false} inspectorEtiqueta="" onCerrarInspector={() => undefined}>
-        <div className="b2-alert" role="alert"><span>Solo los administradores pueden ver el seguimiento operativo.</span></div>
+        <div className="b2-alert" role="alert"><span>Tu perfil no tiene acceso al seguimiento operativo.</span></div>
       </AnaPagina>
     );
   }
@@ -354,6 +492,15 @@ export default function AvanceConsolidado() {
         {dd && (
           <>
             <p className="b2-insp-p">{dd.docente.grupo_nombre ? `${dd.docente.grupo_nombre} · Docente ${dd.docente.tipo_docente === "NUEVO" ? "nuevo" : "antiguo"}` : "Sin grupo de matriz asignado."}{dd.docente.estado_usuario !== "activo" ? " · Usuario inactivo" : ""}</p>
+            {(dd.docente.documento || dd.docente.responsables) && (
+              <Dl rows={[
+                ...(dd.docente.documento ? [["Identificación", `${dd.docente.documento.tipo} ${dd.docente.documento.numero}${dd.docente.documento.completo ? "" : " (parcial)"}`] as [string, string]] : []),
+                ...(dd.docente.responsables ? [
+                  ["Analista", dd.docente.responsables.analista?.nombre ?? "Sin analista"] as [string, string],
+                  ["Gestor", dd.docente.responsables.gestor?.nombre ?? "Sin gestor"] as [string, string],
+                ] : []),
+              ]} />
+            )}
             {dd.sin_matriz ? (
               <div className="b2-aviso-sem" role="status">{dd.motivo_sin_matriz ?? "Sin entregables en este semestre."}</div>
             ) : (
@@ -371,6 +518,17 @@ export default function AvanceConsolidado() {
                   ["Vencidos", <span key="v" className={dd.general.vencidos > 0 ? "b2-neg b2-ana-av-neg" : undefined}>{n0(dd.general.vencidos)}</span>],
                   ["Horas (prog. · rep.)", `${n0(dd.general.horas_programadas)} · ${n0(dd.general.horas_reportadas)}`],
                 ]} />
+
+                {dd.avance_acumulado && !dd.avance_acumulado.sin_datos && dd.avance_acumulado.semana_corte != null && (
+                  <>
+                    <h3 className="b2-insp-sub">Acumulado a la semana {dd.avance_acumulado.semana_corte}</h3>
+                    <Dl rows={[
+                      ["Avance real", `${pct(dd.avance_acumulado.real_pct)} · ${n0(dd.avance_acumulado.aprobados_acumulados)} aprobados de ${n0(dd.avance_acumulado.total_semestre)}`],
+                      ["Esperado", `${pct(dd.avance_acumulado.esperado_pct)} · ${n0(dd.avance_acumulado.esperados_acumulados)} con límite hasta el corte`],
+                      ["Diferencia", <span key="d" className={(dd.avance_acumulado.brecha_pp ?? 0) < 0 ? "b2-neg b2-ana-av-neg" : undefined}>{pp(dd.avance_acumulado.brecha_pp)}{dd.avance_acumulado.tendencia ? ` · ${TEXTO_TENDENCIA[dd.avance_acumulado.tendencia.sentido]}` : ""}</span>],
+                    ]} />
+                  </>
+                )}
 
                 <h3 className="b2-insp-sub">{dd.periodo.etiqueta}</h3>
                 {dd.periodo_detalle.sin_programados ? (
@@ -468,8 +626,8 @@ export default function AvanceConsolidado() {
 
       <div className="b2-ana-av-f"><Barra contador={data ? `${visibles.length}${visibles.length !== data.tarjetas.docentes_visibles_en_tabla ? ` de ${data.tarjetas.docentes_visibles_en_tabla}` : ""} docentes${data.tarjetas.docentes_visibles_en_tabla !== data.tarjetas.docentes ? ` (de ${data.tarjetas.docentes} en el semestre)` : ""}` : undefined}>
         <Buscar value={buscar} onChange={setBuscar} placeholder="Buscar docente, programa, grupo o iniciativa" etiqueta="Buscar docente" />
-        <Filtro value={semestre || data?.semestre.codigo || ""} onChange={cambiaSemestre} etiqueta="Semestre" ancho={120}>
-          {semestresList.map((s) => <option key={s} value={s}>{s}</option>)}
+        <Filtro value={semestre || data?.semestre.codigo || ""} onChange={cambiaSemestre} etiqueta="Semestre" ancho={160}>
+          {semestresList.map((s) => <option key={s} value={s}>{etiquetaSemestre(semDetalle.get(s), s)}</option>)}
         </Filtro>
         <Filtro value={semana} onChange={(v) => { setSemana(v); }} etiqueta="Semana académica" ancho={190}>
           <option value="">{semanaActual ? `Semana en curso (${semanaActual})` : "Semana en curso"}</option>
@@ -503,6 +661,20 @@ export default function AvanceConsolidado() {
           {(opc?.tipos_iniciativa ?? []).map((tp) => <option key={tp} value={`t:${tp}`}>Todos: {TIPO_INICIATIVA[tp]}s</option>)}
           {(opc?.iniciativas ?? []).map((i) => <option key={i.id} value={`i:${i.id}`}>{`${TIPO_INICIATIVA[i.tipo] ?? i.tipo}: ${i.titulo}`}</option>)}
         </Filtro>
+        {((opc?.analistas?.length ?? 0) > 0 || analistaId) && (
+          <Filtro value={analistaId} onChange={(v) => { setAnalistaId(v); setSel(null); }} etiqueta="Analista" ancho={190}>
+            <option value="">Todos los analistas</option>
+            {data?.alcance_usuario !== "asignados" && <option value="sin">Sin analista</option>}
+            {(opc?.analistas ?? []).map((a) => <option key={a.id} value={String(a.id)}>{a.nombre}</option>)}
+          </Filtro>
+        )}
+        {((opc?.gestores?.length ?? 0) > 0 || gestorId) && (
+          <Filtro value={gestorId} onChange={(v) => { setGestorId(v); setSel(null); }} etiqueta="Gestor" ancho={180}>
+            <option value="">Todos los gestores</option>
+            {data?.alcance_usuario !== "asignados" && <option value="sin">Sin gestor</option>}
+            {(opc?.gestores ?? []).map((a) => <option key={a.id} value={String(a.id)}>{a.nombre}</option>)}
+          </Filtro>
+        )}
         <Filtro value={orden.clave} onChange={(v) => setOrden({ clave: v, dir: v === "nombre" ? "asc" : "desc" })} etiqueta="Ordenar por" ancho={190}>
           {ORDENES.map((o) => <option key={o.id} value={o.id}>Ordenar: {o.label}</option>)}
         </Filtro>
@@ -563,6 +735,8 @@ export default function AvanceConsolidado() {
             </details>
           </section>
 
+          {data.avance_acumulado && <SeccionAcumulado a={data.avance_acumulado} serie={data.graficos.evolucion_acumulada ?? []} definiciones={data.definiciones} filtrado={hayFiltros} />}
+
           <section className="b2-ch-grid b2-ana-av-graf" aria-label="Gráficos de seguimiento">
             <Figura
               pregunta="¿Cómo evoluciona cada semana?"
@@ -615,6 +789,27 @@ export default function AvanceConsolidado() {
 
             </div>
           </section>
+
+          {data.por_responsable?.analista && data.por_responsable.analista.length > 0 && (
+            <ResumenResponsables
+              filas={data.por_responsable.analista}
+              seleccionado={analistaId}
+              onElegir={(id) => { setAnalistaId(analistaId === id ? "" : id); setSel(null); }}
+              filtrado={hayFiltros}
+            />
+          )}
+          {data.por_responsable?.gestor && data.por_responsable.gestor.some((f) => f.responsable) && (
+            <details className="b2-seg-defs">
+              <summary>Seguimiento por gestor</summary>
+              <ResumenResponsables
+                tipo="gestor"
+                filas={data.por_responsable.gestor}
+                seleccionado={gestorId}
+                onElegir={(id) => { setGestorId(gestorId === id ? "" : id); setSel(null); }}
+                filtrado={hayFiltros}
+              />
+            </details>
+          )}
 
           <section className="b2-ana-sec" aria-label="Seguimiento por docente">
             <h2>Seguimiento por docente</h2>

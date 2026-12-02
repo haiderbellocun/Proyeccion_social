@@ -3,6 +3,8 @@ import { lazy } from "react";
 import { TeacherLayout } from "./components/TeacherLayout";
 import { AdminLayout } from "./components/AdminLayout";
 import { ProtectedRoute } from "./components/ProtectedRoute";
+import { RequierePermiso } from "./components/RequierePermiso";
+import { AdminInicio } from "./components/AdminInicio";
 
 const Login = lazy(() => import("./pages/Login"));
 const TeacherDashboard = lazy(() => import("./pages/TeacherDashboard"));
@@ -21,6 +23,10 @@ const IndicadoresGrupo = lazy(() => import("./pages/IndicadoresGrupo"));
 const AdminMatrizDocente = lazy(() => import("./pages/AdminMatrizDocente"));
 const AvanceConsolidado = lazy(() => import("./pages/AvanceConsolidado"));
 const ImportarMatriz = lazy(() => import("./pages/ImportarMatriz"));
+const Responsables = lazy(() => import("./pages/Responsables"));
+
+/** Pantalla administrativa protegida por permiso (R3). */
+const P = (permiso: string, C: React.ComponentType) => <RequierePermiso permiso={permiso}><C /></RequierePermiso>;
 
 export const router = createBrowserRouter([
   { path: "/", Component: Login },
@@ -50,14 +56,16 @@ export const router = createBrowserRouter([
       </ProtectedRoute>
     ),
     children: [
-      { index: true, Component: AdminDashboard },
-      { path: "revision", Component: ReportReview },
-      { path: "reportes", Component: ReportsMetrics },
-      { path: "avance", Component: AvanceConsolidado },
-      { path: "docentes/:docenteId/matriz", Component: AdminMatrizDocente },
-      { path: "indicadores", Component: IndicadoresGrupo },
-      { path: "importar-matriz", Component: ImportarMatriz },
-      { path: "sistema", Component: SystemAdmin },
+      // Inicio: Panel global para admin/coordinación; Seguimiento (con su alcance) para gestor, analista y pasante.
+      { index: true, element: <AdminInicio panel={AdminDashboard} /> },
+      { path: "revision", element: P("revision.consultar", ReportReview) },
+      { path: "reportes", element: P("panel.global", ReportsMetrics) },
+      { path: "avance", element: P("seguimiento.consultar", AvanceConsolidado) },
+      { path: "responsables", element: P("responsables.consultar", Responsables) },
+      { path: "docentes/:docenteId/matriz", element: P("docentes.consultar", AdminMatrizDocente) },
+      { path: "indicadores", element: P("panel.global", IndicadoresGrupo) },
+      { path: "importar-matriz", element: P("sistema.administrar", ImportarMatriz) },
+      { path: "sistema", element: P("sistema.administrar", SystemAdmin) },
     ],
   },
 ]);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { API_BASE, apiFetch as fetch } from "../config/api";
 import { notify } from "../lib/notify";
+import { etiquetaSemestre, guardarSemestreConsulta, semestreInicial, type SemestreDetalle } from "../lib/semestreConsulta";
 import { AnaPagina, ApiladaH, Figura, FilasApiladas, n0, type Segmento } from "../components/b2/charts-b2";
 import { Barra, Buscar, Chips, DataTable, ErrorCarga, Filtro, Tag, Vacio, type Col } from "../components/b2/admin-ui";
 import { Dl } from "../components/b2/ui";
@@ -63,6 +64,7 @@ function KpiStrip({ items }: { items: { k: string; v: React.ReactNode; sub?: Rea
 export default function IndicadoresGrupo() {
   const navigate = useNavigate();
   const [semestres, setSemestres] = useState<string[]>([]);
+  const [semDetalle, setSemDetalle] = useState<Map<string, SemestreDetalle>>(new Map());
   const [semestre, setSemestre] = useState("");
   const [semestresListos, setSemestresListos] = useState(false);
   const [errorSemestres, setErrorSemestres] = useState(false);
@@ -83,7 +85,8 @@ export default function IndicadoresGrupo() {
       const d = await r.json();
       const lista: string[] = Array.isArray(d.semestres) ? d.semestres : [];
       setSemestres(lista);
-      setSemestre((prev) => prev || d.activo?.codigo || lista[0] || "");
+      setSemDetalle(new Map(((d.detalle ?? []) as SemestreDetalle[]).map((x) => [x.codigo, x])));
+      setSemestre((prev) => prev || semestreInicial(lista, String(d.activo?.codigo ?? "")));
     } catch {
       setSemestres([]);
       setSemestre("");
@@ -243,8 +246,8 @@ export default function IndicadoresGrupo() {
       {semestre && (
         <>
           <Barra contador={cargando ? "Cargando…" : visibles.length === grupos.length ? `${grupos.length} grupos` : `${visibles.length} de ${grupos.length} grupos`}>
-            <Filtro value={semestre} onChange={setSemestre} etiqueta="Semestre" ancho={120}>
-              {semestres.map((s) => <option key={s} value={s}>{s}</option>)}
+            <Filtro value={semestre} onChange={(v) => { guardarSemestreConsulta(v); setSemestre(v); }} etiqueta="Semestre" ancho={160}>
+              {semestres.map((s) => <option key={s} value={s}>{etiquetaSemestre(semDetalle.get(s), s)}</option>)}
             </Filtro>
             <Chips<TipoFiltro> value={tipo} onChange={setTipo} etiqueta="Filtrar por tipo docente" items={[
               { id: "todos", label: "Todos", n: conteoTipo.todos }, { id: "ANTIGUO", label: "Antiguo", n: conteoTipo.ANTIGUO }, { id: "NUEVO", label: "Nuevo", n: conteoTipo.NUEVO },

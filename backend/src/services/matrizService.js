@@ -387,6 +387,124 @@ function metricasPorSemana(items, hoy, calendario) {
   });
 }
 
+// ───────────────────────── Avance acumulado (R4) ─────────────────────────
+//
+// Reutiliza la clasificación oficial (clasificarItem) y el mismo denominador que calcularMetricas (total de la matriz de la población). Lo único
+// que agrega es el CORTE temporal de cada semana académica:
+//   · corte de la semana w = su último día (inicio del semestre + 7w − 1); para la semana en curso el corte es HOY (Bogotá), no el domingo.
+//   · avance real acumulado     = aprobados cuya aprobación (aprobado_en, o revisado_en en filas antiguas) es ≤ corte ÷ total.
+//   · reportado acumulado       = enviados o aprobados cuyo primer envío es ≤ corte ÷ total.
+//   · avance esperado acumulado = entregables con fecha límite ≤ corte ÷ total (mismo criterio que «exigible»).
+//   · brecha (pp)               = real − esperado (mismo signo que brecha_pct: negativa = atraso).
+// Un aprobado sin marca de tiempo (filas anteriores al registro de eventos) se considera aprobado desde siempre, como en por_semana.
+// Semanas futuras: el real y el reportado son null (no se conocen); el esperado se proyecta y se marca `futuro`.
+// Sin entregables (total = 0) todos los porcentajes son null: nunca un 0 % engañoso.
+
+const pctONull = (n, d) => (d > 0 ? round1((n / d) * 100) : null);
+
+/** Corte (fecha) de la semana `w`: su último día o hoy si la semana está en curso; null si es futura. */
+function corteDeSemana(calendario, w, hoy) {
+  const fin = sumarDias(calendario.fecha_inicio, w * 7 - 1);
+  const inicio = sumarDias(calendario.fecha_inicio, (w - 1) * 7);
+  if (hoy < inicio) return { corte: fin, futuro: true };
+  return { corte: fin < hoy ? fin : hoy, futuro: false };
+}
+
+function acumuladoAlCorte(items, corte) {
+  const antes = (instante) => !instante || fechaBogota(instante) <= corte;
+  let aprobados = 0;
+  let reportados = 0;
+  let esperados = 0;
+  for (const i of items) {
+    if (i.clasificacion.aprobado && antes(i.aprobado_en ?? i.revisado_en)) aprobados += 1;
+    if (i.clasificacion.reportado && antes(i.fecha_primer_envio)) reportados += 1;
+    if (i.fecha_fin && i.fecha_fin <= corte) esperados += 1;
+  }
+  return { aprobados, reportados, esperados };
+}
+
+/** Serie semanal acumulada para TODAS las semanas del calendario (no solo las que tienen entregables). */
+export function evolucionAcumulada(items, { calendario, hoy = hoyBogota() } = {}) {
+  if (!calendario) return [];
+  const total = items.length;
+  const serie = [];
+  for (let w = 1; w <= calendario.num_semanas; w += 1) {
+    const { corte, futuro } = corteDeSemana(calendario, w, hoy);
+    const a = acumuladoAlCorte(items, corte);
+    const real = futuro ? null : pctONull(a.aprobados, total);
+    const esperado = pctONull(a.esperados, total);
+    serie.push({
+      semana: w,
+      desde: sumarDias(calendario.fecha_inicio, (w - 1) * 7),
+      corte,
+      futuro,
+      programados_semana: items.filter((i) => Number(i.semana_numero) === w).length,
+      esperados_acumulados: a.esperados,
+      aprobados_acumulados: futuro ? null : a.aprobados,
+      reportados_acumulados: futuro ? null : a.reportados,
+      real_pct: real,
+      reportado_pct: futuro ? null : pctONull(a.reportados, total),
+      esperado_pct: esperado,
+      brecha_pp: real != null && esperado != null ? round1(real - esperado) : null,
+    });
+  }
+  return serie;
+}
+
+/**
+ * Avance acumulado del semestre hasta la semana de corte: la semana elegida en el filtro o, sin filtro, la semana en curso
+ * (semestre cerrado: la última; semestre futuro: sin corte). Los conteos por estado usan el ESTADO ACTUAL de los entregables programados
+ * hasta la semana de corte y forman una partición sin duplicados: aprobados + en revisión + pendientes + vencidos = programados a la fecha.
+ */
+export function avanceAcumulado(items, { calendario, hoy = hoyBogota(), semana = null } = {}) {
+  const sa = semanaActual(calendario, hoy);
+  const total = items.length;
+  const base = {
+    total_semestre: total,
+    total_semanas: calendario?.num_semanas ?? null,
+    estado_periodo: !calendario ? "sin_calendario" : sa.estado === "finalizado" ? "cerrado" : sa.estado === "sin_iniciar" ? "futuro" : "en_curso",
+    semana_actual: sa.estado === "en_curso" ? sa.numero : null,
+  };
+  if (!calendario) return { ...base, semana_corte: null, fecha_corte: null, sin_datos: true, motivo: "El semestre no tiene calendario configurado." };
+  let w = semana != null ? Math.min(Math.max(1, semana), calendario.num_semanas) : null;
+  if (w == null) w = sa.estado === "en_curso" ? sa.numero : sa.estado === "finalizado" ? calendario.num_semanas : null;
+  if (w == null) {
+    return { ...base, semana_corte: null, fecha_corte: null, sin_datos: true, motivo: "El semestre aún no ha comenzado: no hay avance que medir." };
+  }
+  const serie = evolucionAcumulada(items, { calendario, hoy });
+  const punto = serie[w - 1];
+  const anterior = w > 1 ? serie[w - 2] : null;
+  const programados = items.filter((i) => Number(i.semana_numero) >= 1 && Number(i.semana_numero) <= w);
+  const k = (i) => i.clasificacion;
+  const aprobados = programados.filter((i) => k(i).aprobado).length;
+  const enRevision = programados.filter((i) => k(i).estado === "enviado").length;
+  const vencidos = programados.filter((i) => k(i).vencido).length;
+  const pendientes = programados.filter((i) => k(i).requiere_accion_docente && !k(i).vencido).length;
+  let tendencia = null;
+  if (punto.brecha_pp != null && anterior?.brecha_pp != null) {
+    const d = round1(punto.brecha_pp - anterior.brecha_pp);
+    tendencia = { delta_pp: d, sentido: d > 0 ? "mejora" : d < 0 ? "retrasa" : "se_mantiene", comparada_con_semana: w - 1 };
+  }
+  return {
+    ...base,
+    semana_corte: w,
+    fecha_corte: punto.corte,
+    corte_futuro: punto.futuro,
+    sin_datos: total === 0,
+    motivo: total === 0 ? "No hay entregables programados para esta selección." : null,
+    real_pct: punto.real_pct,
+    reportado_pct: punto.reportado_pct,
+    esperado_pct: punto.esperado_pct,
+    brecha_pp: punto.brecha_pp,
+    aprobados_acumulados: punto.aprobados_acumulados,
+    reportados_acumulados: punto.reportados_acumulados,
+    esperados_acumulados: punto.esperados_acumulados,
+    programados_a_la_fecha: programados.length,
+    de_programados: { aprobados, en_revision: enRevision, pendientes, vencidos },
+    tendencia,
+  };
+}
+
 /** Estadísticas agregadas de la matriz (mismas reglas en docente, admin y consolidado). */
 export function buildMatrixStats(items, { hoy = hoyBogota(), calendario = null } = {}) {
   const rows = items || [];

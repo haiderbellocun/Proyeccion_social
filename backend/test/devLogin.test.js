@@ -42,3 +42,13 @@ test("solo peticiones locales y sin proxy", () => {
   assert.equal(esPeticionLocal(req("::1", "midominio.com")), false);
   assert.equal(esPeticionLocal(req("::1", "localhost", "8.8.8.8")), false);
 });
+
+test("proysocial_test solo se admite con la variable explícita DEV_LOGIN_TEST_DB=true (entorno npm run dev:test)", () => {
+  assert.equal(devLoginStatus({ ...ok, PGDATABASE: "proysocial_test" }).enabled, false);
+  assert.equal(devLoginStatus({ ...ok, PGDATABASE: "proysocial_test", DEV_LOGIN_TEST_DB: "true" }).enabled, true);
+  for (const db of ["proysocial_piloto", "app_proyecion", "proysocial_test2", "postgres"]) {
+    assert.equal(devLoginStatus({ ...ok, PGDATABASE: db, DEV_LOGIN_TEST_DB: "true" }).enabled, false, db);
+  }
+  assert.equal(devLoginStatus({ ...ok, PGDATABASE: "proysocial_test", DEV_LOGIN_TEST_DB: "true", NODE_ENV: "production" }).enabled, false);
+  assert.equal(devLoginStatus({ ...ok, PGDATABASE: "proysocial_test", DEV_LOGIN_TEST_DB: "true", K_SERVICE: "x" }).enabled, false);
+});

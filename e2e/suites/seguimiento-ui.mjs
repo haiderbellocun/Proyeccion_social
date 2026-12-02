@@ -2,6 +2,8 @@
 // mismo origen, datos sintéticos TST_SG con PostgreSQL real, sesión de administrador firmada con el JWT_SECRET de la prueba. No usa
 // proysocial_dev ni las suites E2E con SQL pospuestas. Compara lo que se ve en pantalla con la API y con PostgreSQL.
 // Requisitos: Chrome y proysocial_test migrada (`npm run test:db:setup` en backend/). Uso: node e2e/suites/seguimiento-ui.mjs
+// Nota: proysocial_test conserva el conjunto sintético persistente de la revisión local (npm run seed:dev-test, docentes @proysocial.local);
+// las comprobaciones de «sin residuos» excluyen solo esas filas.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -187,7 +189,7 @@ try {
   try { server?.kill(); } catch { /* ya detenido */ }
   try {
     await desmontar(pool, ctx);
-    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM docente_grupo_matriz)::int filas`, [`${M}.%`]))[0];
+    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM docente_grupo_matriz x WHERE NOT EXISTS (SELECT 1 FROM usuarios su WHERE su.id = x.docente_id AND su.correo LIKE '%@proysocial.local'))::int filas`, [`${M}.%`]))[0];
     ok("BD tras limpiar: sin fixtures ni historial residual", r.u === 0 && r.filas === 0, JSON.stringify(r));
   } catch (e) { ok("limpieza", false, String(e).slice(0, 300)); }
   if (dist) try { fs.rmSync(dist, { recursive: true, force: true }); } catch { /* temporal */ }

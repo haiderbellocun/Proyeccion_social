@@ -39,6 +39,8 @@ const migrationFiles = [
   "fase26_evidencias.sql",
   "fase27_acceso_evidencias.sql",
   "fase28_docente_grupo_matriz.sql",
+  "fase29_roles_responsables.sql",
+  "fase30_documento_identidad.sql",
 ];
 
 // Migraciones que NO se aplican por accidente: requieren una variable de entorno explícita porque deben desplegarse de forma
@@ -46,6 +48,10 @@ const migrationFiles = [
 // Sin la variable, el ejecutor la OMITE con un aviso y continúa; no falla ni la registra en schema_migrations.
 const migracionesConCompuerta = {
   "fase28_docente_grupo_matriz.sql": "PROYSOCIAL_APLICAR_FASE28",
+  // Observaciones del piloto (docs/MEJORAS_PROYSOCIAL_OBSERVACIONES_PILOTO.md): requieren aprobación institucional de roles, permisos y
+  // tratamiento del documento de identidad antes de aplicarse fuera de proysocial_test.
+  "fase29_roles_responsables.sql": "PROYSOCIAL_APLICAR_FASE29",
+  "fase30_documento_identidad.sql": "PROYSOCIAL_APLICAR_FASE30",
 };
 
 const here = path.dirname(fileURLToPath(import.meta.url));

@@ -82,6 +82,10 @@ export default function ReportHistory() {
     }
   };
 
+  // R1: por omisión solo el semestre vigente; el docente puede consultar su propio historial completo.
+  const [verTodos, setVerTodos] = useState(false);
+  const [semestreHist, setSemestreHist] = useState<string | null>(null);
+
   useEffect(() => {
     const load = async () => {
       try {
@@ -89,10 +93,11 @@ export default function ReportHistory() {
         setError(false);
         const docenteId = currentUser?.id ?? null;
         if (!docenteId) { setReports([]); return; }
-        const res = await fetch(`${API_BASE}/docente/${docenteId}/reportes`);
+        const res = await fetch(`${API_BASE}/docente/${docenteId}/reportes${verTodos ? "?semestre=todos" : ""}`);
         if (!res.ok) throw new Error("Error al cargar historial de reportes");
         const data = await res.json();
         setReports(Array.isArray(data.reportes) ? data.reportes : []);
+        setSemestreHist(data.periodo?.semestre ?? null);
       } catch (err) {
         console.error(err);
         setError(true);
@@ -103,7 +108,7 @@ export default function ReportHistory() {
       }
     };
     void load();
-  }, [currentUser?.id, reloadKey]);
+  }, [currentUser?.id, reloadKey, verTodos]);
 
   const filtered = useMemo(() => reports.filter((r) => {
     const t = search.toLowerCase();
@@ -148,9 +153,12 @@ export default function ReportHistory() {
           <div className="b2-mx-top">
             <div>
               <h1 className="b2-mx-t"><ICalendario width={20} height={20} />Historial de reportes</h1>
-              <p className="b2-mx-s">Registro de tus reportes semanales y de las decisiones del administrador.</p>
+              <p className="b2-mx-s">{verTodos ? "Todos tus reportes, incluidos los de semestres anteriores." : semestreHist ? `Tus reportes del semestre ${semestreHist} y las decisiones de coordinación.` : "Registro de tus reportes semanales y de las decisiones del administrador."}</p>
             </div>
-            <div className="b2-mx-acc"><button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate("/docente/reportar")}>Reportar entregable</button></div>
+            <div className="b2-mx-acc">
+              <button type="button" className="b2-btn" aria-pressed={verTodos} onClick={() => setVerTodos((v) => !v)}>{verTodos ? "Solo el semestre vigente" : "Ver semestres anteriores"}</button>
+              <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate("/docente/reportar")}>Reportar entregable</button>
+            </div>
           </div>
           {error && <div className="b2-alert" role="alert"><span>No se pudo cargar tu historial de reportes.</span><button type="button" className="b2-btn b2-btn-sm" onClick={() => setReloadKey((k) => k + 1)}>Reintentar</button></div>}
 

@@ -14,15 +14,21 @@ export interface Modulo {
   corto: string;
   icono: Icono;
   activo: (pathname: string) => boolean;
+  /** Permiso que exige (R3). Sin permiso el módulo no se muestra; el servidor lo vuelve a exigir de todos modos. */
+  permiso?: string;
 }
 
 export const MODULOS_ADMIN: Modulo[] = [
-  { id: "panel", to: "/admin", label: "Panel", corto: "Panel", icono: IPanel, activo: (p) => p === "/admin" || p === "/admin/" },
-  { id: "seguimiento", to: "/admin/avance", label: "Seguimiento", corto: "Seguimiento", icono: ISeguimiento, activo: (p) => p.startsWith("/admin/avance") || p.startsWith("/admin/docentes/") },
-  { id: "revision", to: "/admin/revision", label: "Revisión", corto: "Revisión", icono: IRevision, activo: (p) => p.startsWith("/admin/revision") },
-  { id: "indicadores", to: "/admin/indicadores", label: "Indicadores y reportes", corto: "Reportes", icono: IIndicadores, activo: (p) => p.startsWith("/admin/indicadores") || p.startsWith("/admin/reportes") },
-  { id: "admin", to: "/admin/sistema", label: "Administración", corto: "Admin", icono: IAdmin, activo: (p) => p.startsWith("/admin/sistema") || p.startsWith("/admin/importar-matriz") },
+  { id: "panel", to: "/admin", label: "Panel", corto: "Panel", icono: IPanel, activo: (p) => p === "/admin" || p === "/admin/", permiso: "panel.global" },
+  { id: "seguimiento", to: "/admin/avance", label: "Seguimiento", corto: "Seguimiento", icono: ISeguimiento, activo: (p) => p.startsWith("/admin/avance") || p.startsWith("/admin/docentes/"), permiso: "seguimiento.consultar" },
+  { id: "responsables", to: "/admin/responsables", label: "Responsables", corto: "Responsables", icono: IDocentes, activo: (p) => p.startsWith("/admin/responsables"), permiso: "responsables.consultar" },
+  { id: "revision", to: "/admin/revision", label: "Revisión", corto: "Revisión", icono: IRevision, activo: (p) => p.startsWith("/admin/revision"), permiso: "revision.consultar" },
+  { id: "indicadores", to: "/admin/indicadores", label: "Indicadores y reportes", corto: "Reportes", icono: IIndicadores, activo: (p) => p.startsWith("/admin/indicadores") || p.startsWith("/admin/reportes"), permiso: "panel.global" },
+  { id: "admin", to: "/admin/sistema", label: "Administración", corto: "Admin", icono: IAdmin, activo: (p) => p.startsWith("/admin/sistema") || p.startsWith("/admin/importar-matriz"), permiso: "sistema.administrar" },
 ];
+
+/** Módulos visibles para un conjunto de permisos (misma barra, mismos componentes; solo cambia qué se muestra). */
+export const modulosAdminPara = (permisos: string[]) => MODULOS_ADMIN.filter((m) => !m.permiso || permisos.includes(m.permiso));
 
 export interface ItemLateral {
   to: string;
@@ -32,20 +38,34 @@ export interface ItemLateral {
   externo?: boolean;
   /** true si coincide con la ruta (y el parámetro `tab`, cuando lo hay). */
   activo: (pathname: string, search: string) => boolean;
+  permiso?: string;
 }
 
 const sistemaTab = (tab: string, label: string, icono: Icono): ItemLateral => ({
+  permiso: "sistema.administrar",
   to: `/admin/sistema?tab=${tab}`,
   label,
   icono,
   activo: (p, s) => p.startsWith("/admin/sistema") && (new URLSearchParams(s).get("tab") ?? "usuarios") === tab,
 });
+const PERMISO_RUTA: Record<string, string> = {
+  "/admin/importar-matriz": "sistema.administrar", "/admin/sistema": "sistema.administrar", "/admin/revision": "revision.consultar",
+  "/admin/avance": "seguimiento.consultar", "/admin/indicadores": "panel.global", "/admin/reportes": "panel.global", "/admin/responsables": "responsables.consultar",
+};
 const ruta = (to: string, label: string, icono: Icono, exacta = false): ItemLateral => ({
   to,
   label,
   icono,
   activo: (p) => (exacta ? p === to : p === to || p.startsWith(`${to}/`)),
+  permiso: PERMISO_RUTA[to],
 });
+
+/** Riel lateral filtrado por permisos (los grupos vacíos desaparecen). */
+export function lateralParaPermisos(pathname: string, permisos: string[]): ItemLateral[][] {
+  return lateralPara(pathname)
+    .map((g) => g.filter((it) => !it.permiso || permisos.includes(it.permiso) || (it.to.startsWith("/admin/sistema") && permisos.includes("sistema.administrar"))))
+    .filter((g) => g.length > 0);
+}
 
 /** Accesos del riel lateral: dependen del módulo activo y no repiten el menú superior. */
 export function lateralPara(pathname: string): ItemLateral[][] {
@@ -62,8 +82,8 @@ export function lateralPara(pathname: string): ItemLateral[][] {
   if (pathname.startsWith("/admin/indicadores") || pathname.startsWith("/admin/reportes")) {
     return [[ruta("/admin/indicadores", "Indicadores del grupo", IIndicadores), ruta("/admin/reportes", "Reportes y métricas", IColumnas)]];
   }
-  if (pathname.startsWith("/admin/avance") || pathname.startsWith("/admin/docentes/")) {
-    return [[ruta("/admin/avance", "Avance consolidado", ISeguimiento), ruta("/admin/revision", "Cola de revisión", ICola)], [ruta("/admin/importar-matriz", "Importar matriz", IImportar)]];
+  if (pathname.startsWith("/admin/avance") || pathname.startsWith("/admin/docentes/") || pathname.startsWith("/admin/responsables")) {
+    return [[ruta("/admin/avance", "Avance consolidado", ISeguimiento), ruta("/admin/responsables", "Responsables de docentes", IDocentes), ruta("/admin/revision", "Cola de revisión", ICola)], [ruta("/admin/importar-matriz", "Importar matriz", IImportar)]];
   }
   if (pathname.startsWith("/admin/revision")) {
     return [[ruta("/admin/revision", "Cola de revisión", ICola), ruta("/admin/avance", "Avance por docente", IDocentes)]];

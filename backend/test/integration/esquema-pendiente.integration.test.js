@@ -157,3 +157,28 @@ test("4. Al aplicar la migración con la compuerta, el MISMO servidor (sin reini
     { espejo: ctx.grupo, vigente: ctx.grupo, eventos: 1 }
   );
 });
+
+test("5. Observaciones del piloto: sin fase29/fase30 el código nuevo conserva admin y docente y responde 503 explícito en lo nuevo", { skip }, async () => {
+  // La base sigue sin las migraciones de roles y documento (tienen compuerta y aquí no se aplicaron).
+  assert.equal((await q(`SELECT COUNT(*)::int n FROM schema_migrations WHERE nombre LIKE 'fase29%' OR nombre LIKE 'fase30%'`))[0].n, 0);
+  assert.deepEqual(await q(`SELECT to_regclass('docente_responsables') AS a, to_regclass('auditoria_eventos') AS b`), [{ a: null, b: null }]);
+  const seg = await api(`/admin/seguimiento?semestre=${SA}`, ctx.tok);
+  assert.equal(seg.status, 200, JSON.stringify(seg.data));
+  assert.deepEqual(seg.data.por_responsable, { analista: null, gestor: null });
+  assert.ok(seg.data.avance_acumulado, "el avance acumulado no depende de las migraciones nuevas");
+  assert.equal((await api(`/admin/seguimiento?semestre=${SA}&analista_id=1`, ctx.tok)).status, 503);
+  assert.equal((await api(`/admin/responsables`, ctx.tok)).status, 503);
+  const me = await api(`/auth/me`, ctx.tok);
+  assert.ok(me.data.permisos.includes("usuarios.gestionar"));
+  const lista = await api(`/admin/usuarios`, ctx.tok);
+  assert.equal(lista.status, 200);
+  assert.deepEqual(lista.data.esquema, { roles: false, documento: false });
+  const rolNuevo = await api("/admin/usuarios", ctx.tok, { method: "POST", body: { nombres: "Pre", apellidos: "Analista", correo: "pre.analista@test.local", rol: "analista" } });
+  assert.equal(rolNuevo.status, 503);
+  const conDoc = await api("/admin/usuarios", ctx.tok, { method: "POST", body: { nombres: "Pre", apellidos: "Doc", correo: "pre.doc@test.local", rol: "docente", tipo_documento: "CC", numero_documento: "0099911" } });
+  assert.equal(conDoc.status, 503);
+  assert.equal((await q(`SELECT COUNT(*)::int n FROM usuarios WHERE correo IN ('pre.analista@test.local', 'pre.doc@test.local')`))[0].n, 0, "nada se escribió");
+  // El portal docente (semestre activo) funciona igual.
+  const { createSessionToken } = await import("../../src/middleware/auth.js");
+  assert.equal((await api(`/docente/${ctx.docente.id}/matriz`, createSessionToken(ctx.docente))).status, 200);
+});

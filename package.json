@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "dev:test": "vite dev --mode devtest --port 5174 --strictPort",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "e2e": "node e2e/run.mjs",

@@ -14,16 +14,14 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { purgarAsignaciones } from "./helpers/purgar-asignaciones.js";
+import { entornoPruebasOk } from "./helpers/base-pruebas.js";
 
 process.env.JWT_SECRET ||= "pruebas-historicos-secreto-largo-0123456789abcdef";
 process.env.EMAIL_ENABLED = "false";
 process.env.SMTP_HOST = "";
 
-const DB_OK =
-  process.env.PGDATABASE === "proysocial_test" &&
-  ["localhost", "127.0.0.1", "::1"].includes(process.env.PGHOST || "localhost") &&
-  !process.env.DATABASE_URL &&
-  !process.env.INSTANCE_CONNECTION_NAME;
+// proysocial_test o la base temporal de scripts/test-aislado.js (npm run test:integration:aislada; ver helpers/base-pruebas.js).
+const DB_OK = entornoPruebasOk();
 const skip = DB_OK ? false : "Estas pruebas con escritura solo corren con PGDATABASE=proysocial_test en el servidor local (npm run test:integration:protegidos)";
 
 const { pool } = await import("../../src/db.js");
@@ -178,7 +176,7 @@ async function insertarEntregable({ semana, plantilla, docente, estado, fecha })
 
 before(async () => {
   if (!DB_OK) return;
-  assert.equal((await q("SELECT current_database() AS d"))[0].d, "proysocial_test", "base inesperada: se aborta");
+  assert.equal((await q("SELECT current_database() AS d"))[0].d, process.env.PGDATABASE, "base inesperada: se aborta");
   activoOriginal = (await q(`SELECT codigo FROM semestres WHERE activo LIMIT 1`))[0]?.codigo ?? null;
   await cleanup();
   activoOriginal = activoOriginal ?? (await q(`SELECT codigo FROM semestres ORDER BY fecha_inicio DESC LIMIT 1`))[0]?.codigo ?? null;

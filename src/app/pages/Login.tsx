@@ -3,7 +3,7 @@ import { Navigate, useNavigate } from "react-router";
 import { AlertCircle, ChevronDown, ChevronRight, Info, KeyRound, Loader2 } from "lucide-react";
 import "@fontsource-variable/nunito-sans";
 import { API_BASE } from "../config/api";
-import { clearSession, getDemoPase, getSessionToken, readCurrentUser, saveSession, setDemoPase, setDemoSession } from "../config/auth";
+import { clearSession, etiquetaRol, getDemoPase, getSessionToken, readCurrentUser, saveSession, setDemoPase, setDemoSession, setDevSession, type UserRole } from "../config/auth";
 import { notify } from "../lib/notify";
 import "../components/b2/b2.css";
 import "./login-b2.css";
@@ -46,7 +46,9 @@ function loadGoogleIdentity(): Promise<void> {
   return waitForGoogleIdentity();
 }
 
-type DevUser = { id: number; nombre: string; apellido: string; correo: string; rol: "admin" | "docente" };
+type DevUser = { id: number; nombre: string; apellido: string; correo: string; rol: UserRole; rol_etiqueta?: string };
+/** Orden del selector de pruebas: equipo administrativo primero (admin, coordinación, gestor, analista, pasante) y luego docentes. */
+const ORDEN_ROL: UserRole[] = ["admin", "coordinacion", "gestor", "analista", "pasante", "docente"];
 type GoogleEstado = "sin-configurar" | "cargando" | "listo" | "error";
 
 type CardUser = Pick<DevUser, "nombre" | "apellido" | "correo" | "rol">;
@@ -90,7 +92,7 @@ export default function Login() {
         if (cancelled || !d?.usuarios?.length) return;
         const nombre = (u: DevUser) => `${u.nombre} ${u.apellido}`;
         const orden = [...(d.usuarios as DevUser[])].sort((a, b) =>
-          a.rol === b.rol ? nombre(a).localeCompare(nombre(b)) : a.rol === "admin" ? -1 : 1
+          a.rol === b.rol ? nombre(a).localeCompare(nombre(b)) : ORDEN_ROL.indexOf(a.rol) - ORDEN_ROL.indexOf(b.rol)
         );
         setDevUsers(orden);
         setDevBase(String(d.entorno?.base || ""));
@@ -181,7 +183,7 @@ export default function Login() {
       if (!response.ok) throw new Error(data.error || "No se pudo abrir la demostración");
       saveSession(data.token, data.user);
       setDemoSession(!demoAbierto);
-      navigate(data.user.rol === "admin" ? "/admin" : "/docente", { replace: true });
+      navigate(data.user.rol === "docente" ? "/docente" : "/admin", { replace: true });
     } catch (cause) {
       setDemoElegido("");
       setDemoError(cause instanceof Error ? cause.message : "No se pudo abrir la demostración");
@@ -243,7 +245,8 @@ export default function Login() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "No se pudo iniciar la sesión de pruebas");
       saveSession(data.token, data.user);
-      navigate(data.user.rol === "admin" ? "/admin" : "/docente", { replace: true });
+      setDevSession(true); // permite «Cambiar de perfil de prueba» desde el menú de cuenta (solo compilación de desarrollo)
+      navigate(data.user.rol === "docente" ? "/docente" : "/admin", { replace: true });
     } catch (cause) {
       setDevElegido("");
       setErrorAcceso(cause instanceof Error ? cause.message : "No se pudo iniciar la sesión de pruebas");
@@ -271,7 +274,7 @@ export default function Login() {
         if (!data.token || !data.user?.rol) throw new Error("Respuesta de autenticación incompleta");
         saveSession(data.token, data.user);
         notify.success("Sesión iniciada");
-        navigate(data.user.rol === "admin" ? "/admin" : "/docente", { replace: true });
+        navigate(data.user.rol === "docente" ? "/docente" : "/admin", { replace: true });
       } catch (cause) {
         setErrorAcceso(cause instanceof Error ? cause.message : "No se pudo iniciar sesión");
       } finally {
@@ -332,7 +335,7 @@ export default function Login() {
   }, [session, googleClientId, handleCredential, reintento]);
 
   if (session) {
-    return <Navigate to={session.user.rol === "admin" ? "/admin" : "/docente"} replace />;
+    return <Navigate to={session.user.rol === "docente" ? "/docente" : "/admin"} replace />;
   }
 
   return (
@@ -520,33 +523,40 @@ export default function Login() {
                 </button>
                 {devAbierto && (
                   <ul id="lg-dev-lista" className="lg-dev-lista">
-                    {devUsers.map((u, i) => {
-                      const elegido = devElegido === u.correo;
-                      return (
-                        <li key={u.correo} style={{ "--i": i } as CSSProperties}>
-                          <button
-                            type="button"
-                            data-testid="dev-usuario"
-                            className={`lg-user${elegido ? " is-selected" : ""}${u.rol === "admin" ? " is-admin" : ""}`}
-                            disabled={loading}
-                            aria-busy={elegido && loading}
-                            onClick={() => handleDevLogin(u.correo)}
-                          >
-                            <span className="lg-av" aria-hidden>{iniciales(u)}</span>
-                            <span className="lg-user-d">
-                              <span className="lg-user-l">
-                                <span className="lg-user-n">{u.nombre} {u.apellido}</span>
-                                <span className={`lg-rol${u.rol === "admin" ? " is-admin" : ""}`}>
-                                  {u.rol === "admin" ? "Administrador" : "Docente"}
+                    {[
+                      { id: "adm", titulo: "Equipo administrativo", lista: devUsers.filter((u) => u.rol !== "docente") },
+                      { id: "doc", titulo: "Docentes", lista: devUsers.filter((u) => u.rol === "docente") },
+                    ].filter((g) => g.lista.length > 0).flatMap((g, gi) => [
+                      <li key={`g-${g.id}`} className="lg-dev-grupo" aria-hidden="true">{g.titulo}</li>,
+                      ...g.lista.map((u, j) => {
+                        const i = gi * 10 + j;
+                        const elegido = devElegido === u.correo;
+                        const admin = u.rol !== "docente";
+                        return (
+                          <li key={u.correo} style={{ "--i": i } as CSSProperties}>
+                            <button
+                              type="button"
+                              data-testid="dev-usuario"
+                              className={`lg-user${elegido ? " is-selected" : ""}${admin ? " is-admin" : ""}`}
+                              disabled={loading}
+                              aria-busy={elegido && loading}
+                              aria-label={`Entrar como ${u.nombre} ${u.apellido}, ${u.rol_etiqueta ?? etiquetaRol(u.rol)}`}
+                              onClick={() => handleDevLogin(u.correo)}
+                            >
+                              <span className="lg-av" aria-hidden>{iniciales(u)}</span>
+                              <span className="lg-user-d">
+                                <span className="lg-user-l">
+                                  <span className="lg-user-n">{u.nombre} {u.apellido}</span>
+                                  <span className={`lg-rol${admin ? " is-admin" : ""}`}>{u.rol_etiqueta ?? etiquetaRol(u.rol)}</span>
                                 </span>
+                                <span className="lg-user-c">{u.correo}</span>
                               </span>
-                              <span className="lg-user-c">{u.correo}</span>
-                            </span>
-                            {elegido && loading ? <Loader2 aria-hidden className="lg-spin lg-go" /> : <ChevronRight aria-hidden className="lg-go" />}
-                          </button>
-                        </li>
-                      );
-                    })}
+                              {elegido && loading ? <Loader2 aria-hidden className="lg-spin lg-go" /> : <ChevronRight aria-hidden className="lg-go" />}
+                            </button>
+                          </li>
+                        );
+                      }),
+                    ])}
                   </ul>
                 )}
               </div>

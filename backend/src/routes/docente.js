@@ -6,10 +6,13 @@ import {
   itemParaApi,
   loadAssignedInitiatives,
   loadMatrixForDocentes,
+  normalizarCalendario,
   responderError,
   calcularMetricas,
+  semanaActual,
   toDateOnlyISO,
 } from "../services/matrizService.js";
+import { cteEntregablesDelSemestre } from "../services/semestreAlcance.js";
 import { aplicarAccionDocente, registrarDesdeMatriz } from "../services/entregableWorkflowService.js";
 import { armarCentroEvidencias, evidenciasDeEntregables, historialDeEntregable, iniciativasDeEntregables } from "../services/evidenciaService.js";
 import { markNotificationsAsRead } from "../services/notificationService.js";
@@ -102,6 +105,8 @@ router.get("/:id/dashboard", async (req, res) => {
   }
 
   try {
+    // R1: las iniciativas se listan todas, pero sus conteos de entregables solo cuentan las semanas del semestre activo.
+    const activo = await semestreActivoDocente(pool);
     const proyectos = await pool.query(
       `
       SELECT
@@ -127,6 +132,7 @@ router.get("/:id/dashboard", async (req, res) => {
       LEFT JOIN programas prog ON prog.id = p.programa_id
       LEFT JOIN usuarios u ON u.id = p.docente_responsable_id
       LEFT JOIN proyecto_semanas ps ON ps.proyecto_id = p.id
+       AND $2::date IS NOT NULL AND ps.fecha_inicio BETWEEN $2::date AND $3::date
       LEFT JOIN proyecto_entregables e
         ON e.proyecto_semana_id = ps.id
        AND (e.docente_id = $1 OR e.docente_id IS NULL)
@@ -135,11 +141,12 @@ router.get("/:id/dashboard", async (req, res) => {
       GROUP BY p.id, prog.nombre, u.nombre, u.apellido
       ORDER BY p.fecha_inicio
       `,
-      [docenteId]
+      [docenteId, activo?.calendario?.fecha_inicio ?? null, activo?.calendario?.fecha_fin ?? null]
     );
 
     res.json({
       proyectos: proyectos.rows,
+      periodo: { semestre: activo?.codigo ?? null },
     });
   } catch (error) {
     console.error("Error en /docente/:id/dashboard", error);
@@ -247,6 +254,7 @@ router.get("/:id/dashboard-stats", async (req, res) => {
       },
       indicadores: m,
       semana_actual: matrixStats.semana_actual,
+      periodo: vista.periodo,
       conteos: {
         pendientes: pendientes.length,
         observados: observados.length,
@@ -275,6 +283,9 @@ router.get("/:id/cronograma", async (req, res) => {
   }
 
   try {
+    // R1: solo las semanas de iniciativa que empiezan dentro del semestre activo (no se mezclan semanas de otros periodos).
+    const activo = await semestreActivoDocente(pool);
+    if (!activo?.calendario) return res.json({ proyectos: [], periodo: { semestre: activo?.codigo ?? null } });
     const result = await pool.query(
       `
       SELECT
@@ -311,8 +322,9 @@ router.get("/:id/cronograma", async (req, res) => {
       LEFT JOIN proyecto_entregables e
         ON e.proyecto_semana_id = s.id
        AND (e.docente_id = $1 OR e.docente_id IS NULL)
-      WHERE p.docente_responsable_id = $1
-         OR p.id IN (SELECT proyecto_id FROM proyecto_docentes WHERE docente_id = $1)
+      WHERE (p.docente_responsable_id = $1
+         OR p.id IN (SELECT proyecto_id FROM proyecto_docentes WHERE docente_id = $1))
+        AND s.fecha_inicio BETWEEN $2::date AND $3::date
       GROUP BY
         p.id,
         p.titulo,
@@ -322,7 +334,7 @@ router.get("/:id/cronograma", async (req, res) => {
         s.fecha_fin
       ORDER BY p.titulo, s.numero
       `,
-      [docenteId]
+      [docenteId, activo.calendario.fecha_inicio, activo.calendario.fecha_fin]
     );
 
     const matrixItems = ((await loadDocenteMatrix(docenteId))?.items ?? []).map(itemParaApi);
@@ -381,7 +393,7 @@ router.get("/:id/cronograma", async (req, res) => {
       });
     }
 
-    res.json({ proyectos: Array.from(map.values()) });
+    res.json({ proyectos: Array.from(map.values()), periodo: { semestre: activo.codigo } });
   } catch (error) {
     console.error("Error en /docente/:id/cronograma", error);
     res.status(500).json({ error: "Error interno" });
@@ -677,11 +689,45 @@ router.put("/:id/info-contacto", async (req, res) => {
   }
 });
 
-// Matriz del docente: calendario real del semestre (tabla semestres) y «hoy» en America/Bogota.
+// ───────── R1: el portal docente muestra por defecto SOLO el semestre académico activo ─────────
+// No se borra, mueve ni reescribe nada: se decide qué se MUESTRA. Si el grupo vigente del docente pertenece a otro semestre (p. ej. uno
+// cerrado que aún no se reasignó), su matriz no se mezcla con el periodo vigente: se responde vacía con un motivo claro.
+async function semestreActivoDocente(db = pool) {
+  const r = await db.query(
+    `SELECT codigo, fecha_inicio, fecha_fin, numero_semanas FROM semestres WHERE activo = TRUE ORDER BY fecha_inicio DESC LIMIT 1`
+  );
+  const fila = r.rows[0] || null;
+  return fila ? { codigo: fila.codigo, calendario: normalizarCalendario(fila) } : null;
+}
+
+function describirPeriodo(activo, grupoSemestre, hoy) {
+  const sa = semanaActual(activo?.calendario ?? null, hoy);
+  const coincide = Boolean(activo && grupoSemestre && grupoSemestre === activo.codigo);
+  let motivo = null;
+  if (!activo) motivo = "No hay un semestre académico activo. Cuando coordinación active el periodo, aquí verás tus entregables.";
+  else if (!grupoSemestre) motivo = `Aún no tienes una matriz asignada para el semestre ${activo.codigo}.`;
+  else if (!coincide) motivo = `No tienes una matriz asignada para el semestre vigente ${activo.codigo}. La información de semestres anteriores no se muestra en el periodo actual.`;
+  return {
+    semestre: activo?.codigo ?? null,
+    fecha_inicio: activo?.calendario?.fecha_inicio ?? null,
+    fecha_fin: activo?.calendario?.fecha_fin ?? null,
+    num_semanas: activo?.calendario?.num_semanas ?? null,
+    estado_periodo: !activo ? "sin_semestre" : sa.estado === "finalizado" ? "cerrado" : sa.estado === "sin_iniciar" ? "futuro" : sa.estado === "en_curso" ? "en_curso" : "sin_calendario",
+    semana_actual: sa.estado === "en_curso" ? sa.numero : null,
+    zona_horaria: "America/Bogota",
+    coincide,
+    motivo,
+  };
+}
+
+// Matriz del docente en el semestre ACTIVO: calendario real (tabla semestres) y «hoy» en America/Bogota.
 async function loadDocenteMatrix(docenteId, db = pool) {
   const hoy = hoyBogota();
-  const [entry] = await loadMatrixForDocentes(db, { docenteId, hoy });
-  return entry ? { ...entry, hoy } : null;
+  const [activo, [entry]] = await Promise.all([semestreActivoDocente(db), loadMatrixForDocentes(db, { docenteId, hoy })]);
+  if (!entry) return null;
+  const periodo = describirPeriodo(activo, entry.docente?.semestre ?? null, hoy);
+  if (!periodo.coincide) return { ...entry, items: [], calendario: activo?.calendario ?? null, hoy, periodo };
+  return { ...entry, hoy, periodo };
 }
 
 // Estadísticas agregadas (mismas reglas que GET .../matriz)
@@ -694,7 +740,7 @@ router.get("/:docenteId/matriz-stats", async (req, res) => {
   try {
     const vista = await loadDocenteMatrix(docenteId);
     if (!vista) return res.status(404).json({ error: "docente no encontrado" });
-    res.json(buildMatrixStats(vista.items, { hoy: vista.hoy, calendario: vista.calendario }));
+    res.json({ ...buildMatrixStats(vista.items, { hoy: vista.hoy, calendario: vista.calendario }), periodo: vista.periodo });
   } catch (error) {
     responderError(res, error, "Error en GET /docente/:docenteId/matriz-stats");
   }
@@ -716,6 +762,7 @@ router.get("/:docenteId/matriz", async (req, res) => {
       resumen: stats.resumen,
       semana_actual: stats.semana_actual,
       hoy: vista.hoy,
+      periodo: vista.periodo,
     });
   } catch (error) {
     responderError(res, error, "Error en GET /docente/:docenteId/matriz");
@@ -738,7 +785,8 @@ router.get("/:docenteId/evidencias", async (req, res) => {
     const iniciativas = (await loadAssignedInitiatives(docenteId, pool)).map((i) => ({ id: i.id, titulo: i.titulo, tipo: i.tipo }));
     res.json({
       docente: vista.docente ?? null,
-      semestre: vista.calendario?.codigo ?? vista.docente?.semestre ?? null,
+      semestre: vista.periodo?.semestre ?? null,
+      periodo: vista.periodo,
       hoy: vista.hoy,
       iniciativas,
       ...centro,
@@ -814,8 +862,16 @@ router.get("/:id/reportes", async (req, res) => {
   if (!docenteId) {
     return res.status(400).json({ error: "id de docente inválido" });
   }
+  // R1: por omisión solo los reportes del semestre activo (misma atribución que las métricas: plantilla → grupo → semestre; sin plantilla,
+  // por la fecha de su semana). ?semestre=todos muestra el historial completo del propio docente, sin modificar nada.
+  const todos = String(req.query.semestre || "").trim().toLowerCase() === "todos";
 
   try {
+    const activo = todos ? null : await semestreActivoDocente(pool);
+    if (!todos && !activo) {
+      return res.json({ reportes: [], periodo: { semestre: null, todos: false, motivo: "No hay un semestre académico activo." } });
+    }
+    const filtroSemestre = todos ? "" : `AND e.id IN (WITH ${cteEntregablesDelSemestre(2)} SELECT id FROM ent)`;
     const result = await pool.query(
       `
       SELECT
@@ -846,12 +902,13 @@ router.get("/:id/reportes", async (req, res) => {
             )
           )
         )
+        ${filtroSemestre}
       ORDER BY
         COALESCE(e.fecha_real_entrega, e.fecha_completado) DESC NULLS LAST,
         s.numero DESC,
         e.id DESC
       `,
-      [docenteId]
+      todos ? [docenteId] : [docenteId, activo.codigo]
     );
 
     const reports = (result.rows || []).map((r) => {
@@ -882,7 +939,7 @@ router.get("/:id/reportes", async (req, res) => {
       };
     });
 
-    res.json({ reportes: reports });
+    res.json({ reportes: reports, periodo: { semestre: todos ? null : activo.codigo, todos } });
   } catch (error) {
     console.error("Error en GET /docente/:id/reportes", error);
     res.status(500).json({ error: "Error interno" });
@@ -912,6 +969,8 @@ router.get("/:docenteId/iniciativas/:proyectoId", async (req, res) => {
       return res.status(404).json({ error: "Iniciativa no encontrada" });
     }
 
+    // R1: solo las semanas de la iniciativa que pertenecen al semestre activo.
+    const activo = await semestreActivoDocente(pool);
     const semanas = await pool.query(
       `SELECT
          s.id, s.numero, s.fecha_inicio, s.fecha_fin,
@@ -934,9 +993,10 @@ router.get("/:docenteId/iniciativas/:proyectoId", async (req, res) => {
          ON e.proyecto_semana_id = s.id
         AND (e.docente_id = $2 OR e.docente_id IS NULL)
        WHERE s.proyecto_id = $1
+         AND $3::date IS NOT NULL AND s.fecha_inicio BETWEEN $3::date AND $4::date
        GROUP BY s.id, s.numero, s.fecha_inicio, s.fecha_fin
        ORDER BY s.numero`,
-      [proyectoId, docenteId]
+      [proyectoId, docenteId, activo?.calendario?.fecha_inicio ?? null, activo?.calendario?.fecha_fin ?? null]
     );
 
     const tipoMap = {
@@ -959,6 +1019,7 @@ router.get("/:docenteId/iniciativas/:proyectoId", async (req, res) => {
       programa: p.programa_nombre,
       coordinador: p.coordinador,
       semanasDetalle: semanas.rows,
+      periodo: { semestre: activo?.codigo ?? null },
     });
   } catch (error) {
     console.error(

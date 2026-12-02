@@ -3,7 +3,9 @@ import { Navigate } from "react-router";
 import { API_BASE, apiFetch } from "../config/api";
 import {
   clearSession,
+  esAdministrativo,
   getSessionToken,
+  inicioDe,
   saveSessionContext,
   type CurrentSemester,
   type CurrentUser,
@@ -28,7 +30,7 @@ export function ProtectedRoute({ role, children }: { role: UserRole; children: R
         const response = await apiFetch(`${API_BASE}/auth/me`);
         if (!response.ok) throw new Error("Sesión no autorizada");
         const data = await response.json();
-        const user = data.user as CurrentUser;
+        const user = { ...(data.user as CurrentUser), permisos: Array.isArray(data.permisos) ? data.permisos.map(String) : [] };
         const semester = (data.semestre || null) as CurrentSemester | null;
         if (!user?.id || !user?.rol) throw new Error("Sesión incompleta");
         saveSessionContext(user, semester);
@@ -51,8 +53,10 @@ export function ProtectedRoute({ role, children }: { role: UserRole; children: R
     );
   }
   if (state.status === "guest") return <Navigate to="/" replace />;
-  if (state.user.rol !== role) {
-    return <Navigate to={state.user.rol === "admin" ? "/admin" : "/docente"} replace />;
+  // role="admin" = portal administrativo (cinco perfiles); role="docente" = portal docente.
+  const autorizado = role === "docente" ? state.user.rol === "docente" : esAdministrativo(state.user.rol);
+  if (!autorizado) {
+    return <Navigate to={inicioDe(state.user)} replace />;
   }
   return children;
 }

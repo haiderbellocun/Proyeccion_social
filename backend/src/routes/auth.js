@@ -1,4 +1,5 @@
 import express from "express";
+import { ETIQUETA_ROL, permisosDe } from "../services/permisos.js";
 import { OAuth2Client } from "google-auth-library";
 import { pool } from "../db.js";
 import {
@@ -163,6 +164,9 @@ router.get("/me", requireAuth, async (req, res) => {
     const semester = semesterResult.rows[0] || null;
     res.json({
       user: publicUser(req.user),
+      // Permisos efectivos del rol (la interfaz solo decide qué mostrar; el servidor los vuelve a aplicar en cada petición).
+      permisos: permisosDe(req.user.rol),
+      rol_etiqueta: ETIQUETA_ROL[req.user.rol] ?? req.user.rol,
       semestre: semester
         ? {
             ...semester,

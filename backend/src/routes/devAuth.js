@@ -4,7 +4,8 @@
 import express from "express";
 import { pool } from "../db.js";
 import { createSessionToken, publicUser } from "../middleware/auth.js";
-import { DEV_DB, devEmails, devLoginStatus, esPeticionLocal } from "../config/devLogin.js";
+import { baseDevPermitida, devEmails, devLoginStatus, esPeticionLocal } from "../config/devLogin.js";
+import { ETIQUETA_ROL } from "../services/permisos.js";
 
 const router = express.Router();
 
@@ -15,7 +16,8 @@ router.use(async (req, res, next) => {
   }
   try {
     const db = await pool.query("SELECT current_database() AS d");
-    if (db.rows[0].d !== DEV_DB) return res.status(404).json({ error: "Ruta no encontrada" });
+    // La base REAL conectada debe ser exactamente la permitida por el entorno (proysocial_dev, o proysocial_test con su variable).
+    if (!baseDevPermitida() || db.rows[0].d !== baseDevPermitida()) return res.status(404).json({ error: "Ruta no encontrada" });
   } catch {
     return res.status(404).json({ error: "Ruta no encontrada" });
   }
@@ -27,7 +29,7 @@ async function usuariosPermitidos() {
     `SELECT id, nombre, apellido, correo, rol, foto_url
      FROM usuarios
      WHERE estado = 'activo' AND google_sub IS NULL AND LOWER(correo) = ANY($1::text[])
-     ORDER BY (rol = 'admin') DESC, nombre`,
+     ORDER BY array_position(ARRAY['admin','coordinacion','gestor','analista','pasante','docente']::text[], rol::text), nombre, apellido`,
     [devEmails()]
   );
   return r.rows;
@@ -36,8 +38,9 @@ async function usuariosPermitidos() {
 router.get("/usuarios", async (_req, res) => {
   try {
     res.json({
-      entorno: { base: DEV_DB, datos: "sinteticos", aviso: "Base de pruebas local con datos sintéticos; no es producción." },
-      usuarios: (await usuariosPermitidos()).map(publicUser),
+      entorno: { base: baseDevPermitida(), datos: "sinteticos", aviso: "Base de pruebas local con datos sintéticos; no es producción." },
+      // Solo datos públicos (publicUser) + la etiqueta del rol; nunca el documento de identidad.
+      usuarios: (await usuariosPermitidos()).map((u) => ({ ...publicUser(u), rol_etiqueta: ETIQUETA_ROL[u.rol] ?? u.rol })),
     });
   } catch (error) {
     console.error("Error en GET /auth/dev/usuarios", error);

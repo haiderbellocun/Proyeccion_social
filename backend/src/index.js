@@ -11,9 +11,11 @@ import catalogoRouter from "./routes/catalogo.js";
 import importacionesRouter from "./routes/importaciones.js";
 import devAuthRouter from "./routes/devAuth.js";
 import demoAuthRouter from "./routes/demoAuth.js";
-import { devLoginStatus } from "./config/devLogin.js";
+import { baseDevPermitida, devLoginStatus } from "./config/devLogin.js";
 import { demoAbierto, demoPublico, demoStatus } from "./config/demo.js";
 import { requireAuth, requireRole } from "./middleware/auth.js";
+import { ROLES_ADMINISTRATIVOS, guardiaAdmin } from "./services/permisos.js";
+import responsablesRouter from "./routes/responsables.js";
 import {
   emailConfiguration,
   requestEmailProcessing,
@@ -77,8 +79,11 @@ app.get("/health", async (_req, res) => {
   try {
     await testConnection();
     const email = emailConfiguration();
+    // Solo con el acceso de desarrollo local activo se informa el NOMBRE de la base (nunca host, usuario ni credenciales).
+    const base = devLoginStatus().enabled ? (await pool.query("SELECT current_database() AS d")).rows[0].d : undefined;
     res.json({
       ok: true,
+      ...(base ? { entorno: { base, acceso: "desarrollo-local" } } : {}),
       email: {
         enabled: email.enabled,
         configured: email.configured,
@@ -101,7 +106,7 @@ app.use("/auth", authRouter);
 // Acceso de desarrollo: solo si TODAS las condiciones locales se cumplen (ver config/devLogin.js).
 if (devLoginStatus().enabled) {
   app.use("/auth/dev", devAuthRouter);
-  console.warn("⚠ ACCESO DE DESARROLLO ACTIVO (base proysocial_dev, solo localhost). No usar en producción.");
+  console.warn(`⚠ ACCESO DE DESARROLLO ACTIVO (base ${baseDevPermitida()}, solo localhost). No usar en producción.`);
 }
 // Modo demostración del piloto (solo lectura, usuarios sintéticos): requiere DEMO_ENABLED=true y la base proysocial_piloto (ver config/demo.js).
 const demo = demoStatus();
@@ -123,8 +128,12 @@ if (existsSync(staticDir)) {
   });
 }
 app.use("/docente", requireAuth, requireRole("docente", "admin"), docenteRouter);
-app.use("/admin", requireAuth, requireRole("admin"), adminRouter);
-app.use("/admin", requireAuth, requireRole("admin"), catalogoRouter);
+// Portal administrativo: seis perfiles (observaciones del piloto). La guardia aplica el permiso de cada endpoint (denegación por defecto:
+// lo no declarado en permisos.RUTAS_ADMIN queda solo para el administrador técnico) y el alcance de datos de gestor, analista y pasante.
+app.use("/admin", requireAuth, requireRole(...ROLES_ADMINISTRATIVOS), guardiaAdmin(pool));
+app.use("/admin/responsables", responsablesRouter);
+app.use("/admin", adminRouter);
+app.use("/admin", catalogoRouter);
 
 if (existsSync(staticDir)) {
   app.use(express.static(staticDir));
@@ -143,6 +152,20 @@ app.use((error, _req, res, _next) => {
   console.error("Error no controlado", error);
   res.status(500).json({ error: "Error interno" });
 });
+
+// Entorno local de revisión (npm run dev:test): se niega a arrancar si la base REAL conectada no es proysocial_test.
+if (process.env.PROYSOCIAL_DEV_TEST === "1") {
+  try {
+    const d = (await pool.query("SELECT current_database() AS d")).rows[0].d;
+    if (d !== "proysocial_test") {
+      console.error(`dev:test rechazado: la base conectada es «${d}», no proysocial_test.`);
+      process.exit(1);
+    }
+  } catch (error) {
+    console.error("dev:test rechazado: no se pudo comprobar la base de datos.", error?.message);
+    process.exit(1);
+  }
+}
 
 const server = app.listen(port, "0.0.0.0", () => {
   console.log(`ProySocial escuchando en el puerto ${port}`);

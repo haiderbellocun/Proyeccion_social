@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ROLES, etiquetaRol, type UserRole } from "../../config/auth";
 import { API_BASE, apiFetch as fetch } from "../../config/api";
 import { notify } from "../../lib/notify";
 import {
@@ -17,7 +18,9 @@ type AdminUser = {
   name: string;
   email: string;
   role: string;
-  rol: "docente" | "admin";
+  rol: UserRole;
+  /** R6: lo entrega el servidor solo a quien gestiona usuarios. */
+  documento: { tipo: string; numero: string } | null;
   program: string;
   school: string;
   status: Estatus;
@@ -43,7 +46,9 @@ type Form = {
   nombre: string;
   apellido: string;
   correo: string;
-  rol: "docente" | "admin";
+  rol: UserRole;
+  tipoDoc: string; // R6: tipo de documento ("" = sin documento)
+  numDoc: string; // R6: número tal como se escribe; el servidor lo normaliza
   escuela: string; // solo creación
   programaNombre: string; // solo creación
   programaId: number | ""; // solo edición
@@ -58,9 +63,27 @@ type Form = {
 type Modo = { tipo: "ver"; id: number } | { tipo: "editar"; id: number } | { tipo: "crear" } | null;
 
 const formVacio: Form = {
-  nombre: "", apellido: "", correo: "", rol: "docente", escuela: "", programaNombre: "", programaId: "",
+  nombre: "", apellido: "", correo: "", rol: "docente", tipoDoc: "", numDoc: "", escuela: "", programaNombre: "", programaId: "",
   estado: "activo", tipo: "ANTIGUO", regional: "", drive: "", grupoId: "", motivoGrupo: "",
 };
+
+// R6 · Tipos de documento (lista pendiente de validación institucional; la regla definitiva la aplica el servidor).
+const TIPOS_DOC: { id: string; label: string; numerico: boolean }[] = [
+  { id: "CC", label: "Cédula de ciudadanía", numerico: true }, { id: "CE", label: "Cédula de extranjería", numerico: false },
+  { id: "TI", label: "Tarjeta de identidad", numerico: true }, { id: "PA", label: "Pasaporte", numerico: false },
+  { id: "PPT", label: "Permiso por protección temporal", numerico: false }, { id: "PEP", label: "Permiso especial de permanencia", numerico: false },
+];
+/** Misma normalización del servidor: mayúsculas, sin espacios, puntos ni guiones (conserva ceros iniciales: siempre texto). */
+const normDoc = (v: string) => v.toUpperCase().replace(/[\s.\-]/g, "");
+function errorDocumento(tipo: string, numero: string): string | null {
+  if (!tipo && !numero.trim()) return null;
+  if (!tipo || !numero.trim()) return "Indica el tipo y el número juntos, o deja ambos vacíos.";
+  if (/[^0-9A-Za-z\s.\-]/.test(numero)) return "Solo letras, dígitos, espacios, puntos y guiones.";
+  const n = normDoc(numero);
+  const def = TIPOS_DOC.find((t) => t.id === tipo);
+  if (def?.numerico) return /^[0-9]{3,15}$/.test(n) ? null : "Solo dígitos, entre 3 y 15.";
+  return /^[A-Z0-9]{3,20}$/.test(n) ? null : "Letras y dígitos, entre 3 y 20.";
+}
 
 function tipoIsNuevo(t: string | null | undefined) {
   return String(t ?? "").toUpperCase() === "NUEVO";
@@ -78,7 +101,9 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [selectedSchool, setSelectedSchool] = useState<string>("Todas");
   const [selectedProgram, setSelectedProgram] = useState<string>("Todos");
-  const [rolFiltro, setRolFiltro] = useState<"todos" | "docente" | "admin">("todos");
+  const [rolFiltro, setRolFiltro] = useState<"todos" | UserRole>("todos");
+  // Estructuras opcionales (migraciones con compuerta): sin fase29 solo admin/docente; sin fase30 no hay documento.
+  const [esquema, setEsquema] = useState<{ roles: boolean; documento: boolean }>({ roles: false, documento: false });
   const [estadoFiltro, setEstadoFiltro] = useState<"todos" | "activo" | "inactivo" | "retrasado">("todos");
   const [page, setPage] = useState(1);
   const [limit] = useState(50);
@@ -136,7 +161,8 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
         name: String(r.name || ""),
         email: String(r.email || ""),
         role: String(r.role || ""),
-        rol: (r.rol === "admin" ? "admin" : "docente") as "docente" | "admin",
+        rol: (ROLES.includes(r.rol as UserRole) ? r.rol : "docente") as UserRole,
+        documento: r.documento && typeof r.documento === "object" ? { tipo: String((r.documento as { tipo: string }).tipo), numero: String((r.documento as { numero: string }).numero) } : null,
         program: String(r.program || "Sin programa"),
         school: String(r.school || ""),
         status: (r.status === "delayed" ? "delayed" : "active") as Estatus,
@@ -149,6 +175,7 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
         grupo_matriz_nombre: r.grupo_matriz_nombre != null ? String(r.grupo_matriz_nombre) : null,
       }));
       setUsers(mapped);
+      setEsquema({ roles: data.esquema?.roles === true, documento: data.esquema?.documento === true });
       setTotal(Number(data.pagination?.total ?? mapped.length));
     } catch (err) {
       console.error(err);
@@ -197,10 +224,11 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
     return matchesSearch && matchesSchool && matchesProgram && matchesRol && matchesEstado;
   });
 
-  const conteoRol = useMemo(
-    () => ({ todos: users.length, docente: users.filter((u) => u.rol === "docente").length, admin: users.filter((u) => u.rol === "admin").length }),
-    [users]
-  );
+  const conteoRol = useMemo(() => {
+    const c: Record<string, number> = { todos: users.length };
+    for (const r of ROLES) c[r] = users.filter((u) => u.rol === r).length;
+    return c;
+  }, [users]);
 
   const hasFilters = search.trim() !== "" || selectedSchool !== "Todas" || selectedProgram !== "Todos" || rolFiltro !== "todos" || estadoFiltro !== "todos";
   const clearFilters = () => {
@@ -229,6 +257,8 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
       apellido: ap,
       correo: u.email,
       rol: u.rol,
+      tipoDoc: u.documento?.tipo ?? "",
+      numDoc: u.documento?.numero ?? "",
       escuela: "",
       programaNombre: "",
       programaId: u.programa_id ?? "",
@@ -262,8 +292,12 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
       if (!form.correo.trim()) e.correo = "El correo es obligatorio.";
       if (cambiaGrupo && form.motivoGrupo.trim().length < 5) e.motivoGrupo = "Indica el motivo del cambio de grupo (mínimo 5 caracteres).";
     }
+    if (esquema.documento) {
+      const ed = errorDocumento(form.tipoDoc, form.numDoc);
+      if (ed) e.numDoc = ed;
+    }
     return e;
-  }, [modo, form, cambiaGrupo]);
+  }, [modo, form, cambiaGrupo, esquema.documento]);
   const verErr = (k: string) => (intentado ? errores[k] ?? null : null);
 
   const handleSaveUser = async () => {
@@ -287,6 +321,7 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
           regional: form.rol === "docente" ? form.regional.trim() || null : null,
           link_drive: form.rol === "docente" ? form.drive.trim() || null : null,
           grupo_matriz_id: form.rol === "docente" && form.grupoId !== "" ? form.grupoId : null,
+          ...(esquema.documento && form.tipoDoc ? { tipo_documento: form.tipoDoc, numero_documento: form.numDoc.trim() } : {}),
         }),
       });
       if (!res.ok) {
@@ -331,6 +366,8 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
           link_drive: form.rol === "docente" ? form.drive.trim() || null : null,
           grupo_matriz_id: form.rol === "docente" && form.grupoId !== "" ? form.grupoId : null,
           ...(cambiaGrupo ? { motivo_cambio_grupo: form.motivoGrupo.trim() } : {}),
+          // Vacíos los dos = retirar el documento; el número siempre viaja como texto (conserva ceros iniciales).
+          ...(esquema.documento ? { tipo_documento: form.tipoDoc || null, numero_documento: form.numDoc.trim() || null } : {}),
         }),
       });
       if (!res.ok) {
@@ -348,7 +385,8 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
                 name: updated.name || `${updated.nombre} ${updated.apellido}`,
                 email: updated.email,
                 role: updated.role,
-                rol: updated.rol === "admin" ? "admin" : "docente",
+                rol: (ROLES.includes(updated.rol) ? updated.rol : "docente") as UserRole,
+                documento: esquema.documento && form.tipoDoc ? { tipo: form.tipoDoc, numero: normDoc(form.numDoc) } : null,
                 program: updated.program,
                 school: updated.school,
                 status: updated.status as Estatus,
@@ -414,7 +452,7 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
         </span>
       ),
     },
-    { id: "rol", titulo: "Rol", ancho: "120px", celda: (u) => <Tag tono={u.rol === "admin" ? "aviso" : "primario"}>{u.rol === "admin" ? "Administrador" : "Docente"}</Tag> },
+    { id: "rol", titulo: "Rol", ancho: "150px", celda: (u) => <Tag tono={u.rol === "admin" ? "aviso" : u.rol === "docente" ? "primario" : "neutro"}>{etiquetaRol(u.rol)}</Tag> },
     { id: "tipo", titulo: "Tipo", ancho: "90px", prioridad: 2, celda: (u) => (u.rol === "docente" ? <Tag tono={tipoIsNuevo(u.tipo_docente) ? "aviso" : "neutro"}>{tipoIsNuevo(u.tipo_docente) ? "Nuevo" : "Antiguo"}</Tag> : <span className="b2-muted" aria-label="No aplica">—</span>) },
     {
       id: "programa", titulo: "Programa", ancho: "minmax(160px, 1.2fr)", prioridad: 2,
@@ -442,17 +480,37 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
         <Campo etiqueta={crear ? "Correo institucional" : "Correo"} obligatorio error={verErr("correo")} ancho="completo">
           {(p) => <input {...p} type="email" className="b2-input" placeholder={crear ? "usuario@universidad.edu" : undefined} value={form.correo} onChange={(e) => set("correo", e.target.value)} />}
         </Campo>
+        {esquema.documento && (
+          <>
+            <Campo etiqueta="Tipo de documento">
+              {(p) => (
+                <select {...p} className="b2-sel" value={form.tipoDoc} onChange={(e) => set("tipoDoc", e.target.value)}>
+                  <option value="">Sin registrar</option>
+                  {TIPOS_DOC.map((t) => <option key={t.id} value={t.id}>{t.id} · {t.label}</option>)}
+                </select>
+              )}
+            </Campo>
+            <Campo etiqueta="Número de documento" error={verErr("numDoc")} ayuda="Dato personal: solo lo ven administración y coordinación. Se guarda como texto (conserva ceros iniciales).">
+              {(p) => <input {...p} className="b2-input" autoComplete="off" inputMode={TIPOS_DOC.find((t) => t.id === form.tipoDoc)?.numerico ? "numeric" : "text"} value={form.numDoc} onChange={(e) => set("numDoc", e.target.value)} />}
+            </Campo>
+          </>
+        )}
       </Grupo>
 
       <Grupo titulo="Rol y programa">
         <Campo etiqueta="Rol">
           {(p) => (
             <select {...p} className="b2-sel" value={form.rol} onChange={(e) => {
-              const next = e.target.value === "admin" ? "admin" : "docente";
-              setForm((f) => ({ ...f, rol: next, grupoId: next === "admin" ? "" : f.grupoId }));
+              const next = (ROLES.includes(e.target.value as UserRole) ? e.target.value : "docente") as UserRole;
+              setForm((f) => ({ ...f, rol: next, grupoId: next !== "docente" ? "" : f.grupoId }));
             }}>
               <option value="docente">Docente</option>
-              <option value="admin">Administrador</option>
+              {/* Los perfiles administrativos nuevos requieren la migración fase29; sin ella no se ofrecen. */}
+              {(esquema.roles || form.rol === "coordinacion") && <option value="coordinacion">Coordinación</option>}
+              {(esquema.roles || form.rol === "gestor") && <option value="gestor">Gestor</option>}
+              {(esquema.roles || form.rol === "analista") && <option value="analista">Analista</option>}
+              {(esquema.roles || form.rol === "pasante") && <option value="pasante">Pasante</option>}
+              <option value="admin">Administrador técnico</option>
             </select>
           )}
         </Campo>
@@ -573,13 +631,14 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
     const esDocente = seleccionado.rol === "docente";
     inspector = (
       <div className="b2-insp-c">
-        <p className="b2-insp-sup">{seleccionado.rol === "admin" ? "Administrador" : "Docente"}{seleccionado.school ? ` · ${seleccionado.school}` : ""}</p>
+        <p className="b2-insp-sup">{etiquetaRol(seleccionado.rol)}{seleccionado.school ? ` · ${seleccionado.school}` : ""}</p>
         <h2 className="b2-insp-h">{seleccionado.name}</h2>
         <div className="b2-insp-estado"><Estado kind={e.kind} label={e.label} /></div>
         <h3 className="b2-insp-sub">Datos</h3>
         <Dl rows={[
           ["Correo", seleccionado.email],
-          ["Rol", seleccionado.rol === "admin" ? "Administrador" : "Docente"],
+          ["Rol", etiquetaRol(seleccionado.rol)],
+          ...(esquema.documento ? ([["Documento", seleccionado.documento ? `${seleccionado.documento.tipo} ${seleccionado.documento.numero}` : "Sin registrar"]] as [string, ReactNode][]) : []),
           ["Programa", seleccionado.program],
           ["Escuela", seleccionado.school || "—"],
           ...(esDocente ? ([
@@ -630,7 +689,13 @@ export default function UserManagement({ cabecera }: { cabecera: ReactNode }) {
         items={[
           { id: "todos", label: "Todos", n: conteoRol.todos },
           { id: "docente", label: "Docentes", n: conteoRol.docente },
-          { id: "admin", label: "Administradores", n: conteoRol.admin },
+          ...(esquema.roles ? [
+            { id: "coordinacion" as const, label: "Coordinación", n: conteoRol.coordinacion },
+            { id: "gestor" as const, label: "Gestores", n: conteoRol.gestor },
+            { id: "analista" as const, label: "Analistas", n: conteoRol.analista },
+            { id: "pasante" as const, label: "Pasantes", n: conteoRol.pasante },
+          ] : []),
+          { id: "admin", label: "Administradores técnicos", n: conteoRol.admin },
         ]}
       />
       <Barra contador={filteredUsers.length === users.length ? `${users.length} usuarios` : `${filteredUsers.length} de ${users.length}`}>

@@ -1,6 +1,7 @@
 // Matriz de seguimiento de un docente (vista del administrador) — diseño B2.
 // La versión anterior (Tinta) se conserva en AdminMatrizDocenteTinta.tsx. Los datos, las excepciones y la reapertura
 // siguen usando exactamente los mismos endpoints y reglas; aquí solo cambia cómo se presentan.
+import { puede } from "../config/auth";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ArrowLeft, Pencil, RotateCcw } from "lucide-react";
@@ -78,6 +79,8 @@ interface PerfilDocente {
   tipo_docente: string | null;
   regional: string | null;
   link_drive: string | null;
+  /** R6: completo (coordinación/admin) o enmascarado (gestor/analista), según el servidor. */
+  documento?: { tipo: string; numero: string; completo: boolean } | null;
   programa: { nombre: string } | null;
   escuela: { nombre: string } | null;
   grupo_matriz: {
@@ -147,7 +150,8 @@ export default function AdminMatrizDocente() {
   const [reabrir, setReabrir] = useState<ReabrirState | null>(null);
   const [savingReabrir, setSavingReabrir] = useState(false);
 
-  const isAdmin = currentUser?.rol === "admin";
+  // R3: consultar la matriz de un docente (de su alcance) es docentes.consultar; las excepciones y cambios siguen siendo del administrador.
+  const isAdmin = puede(currentUser, "docentes.consultar");
 
   useEffect(() => {
     if (!isAdmin || !docenteId || Number.isNaN(docenteId)) {
@@ -180,6 +184,7 @@ export default function AdminMatrizDocente() {
             tipo_docente: p.tipo_docente != null ? String(p.tipo_docente) : null,
             regional: p.regional != null ? String(p.regional) : null,
             link_drive: p.link_drive != null ? String(p.link_drive) : null,
+            documento: p.documento ?? null,
             programa: p.programa ?? null,
             escuela: p.escuela ?? null,
             grupo_matriz: p.grupo_matriz ?? null,
@@ -405,6 +410,7 @@ export default function AdminMatrizDocente() {
       <span>{perfil.programa?.nombre ?? "—"}{perfil.regional ? ` · ${perfil.regional}` : ""}</span>
       {perfil.grupo_matriz && <span>{perfil.grupo_matriz.horas_totales} h de Proyección Social · Grupo {perfil.grupo_matriz.nombre}</span>}
       {perfil.tipo_docente && <span>{perfil.tipo_docente}</span>}
+      {perfil.documento && <span title={perfil.documento.completo ? "Documento de identidad" : "Documento de identidad (parcial)"}>{perfil.documento.tipo} {perfil.documento.numero}</span>}
       {resumen?.semaforo && <StatusPill tone={resumen.semaforo === "verde" ? "success" : resumen.semaforo === "amarillo" ? "warning" : resumen.semaforo === "rojo" ? "danger" : "neutral"}>Riesgo: {({ verde: "En regla", amarillo: "En riesgo", rojo: "Crítico", sin_exigibles: "Sin vencimientos", sin_datos: "Sin matriz" } as Record<string, string>)[resumen.semaforo]}</StatusPill>}
     </div>
   );
@@ -430,7 +436,8 @@ export default function AdminMatrizDocente() {
           </>
         }
         perfil={perfilUi}
-        renderAcciones={renderAcciones}
+        // Excepciones, reapertura y demás escrituras: solo el administrador técnico (el servidor también lo exige).
+        renderAcciones={puede(currentUser, "sistema.administrar") ? renderAcciones : () => null}
         historialRuta={(i) => (i.entregable_id != null ? `/admin/reportes-revision/${i.entregable_id}/historial` : null)}
       />
 

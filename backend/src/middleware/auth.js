@@ -1,6 +1,7 @@
 import jwt from "jsonwebtoken";
 import { pool } from "../db.js";
 import { demoBloqueo, demoDisponible, esUsuarioDemo } from "../config/demo.js";
+import { ROLES } from "../services/permisos.js";
 
 export const SESSION_ISSUER = "proysocial-api";
 const SESSION_AUDIENCE = "proysocial-web";
@@ -92,9 +93,9 @@ export async function requireAuth(req, res, next) {
       FROM usuarios
       WHERE id = $1
         AND estado = 'activo'
-        AND rol IN ('admin', 'docente')
+        AND rol = ANY($2::text[])
       `,
-      [userId]
+      [userId, ROLES]
     );
     if (result.rowCount === 0) {
       return res.status(401).json({ error: "La sesión ya no está autorizada" });

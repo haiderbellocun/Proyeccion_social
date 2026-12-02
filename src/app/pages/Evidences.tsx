@@ -55,6 +55,7 @@ interface ItemEvidencia {
 
 interface Centro {
   semestre: string | null;
+  periodo?: { coincide: boolean; motivo: string | null };
   items: ItemEvidencia[];
   iniciativas: { id: number; titulo: string; tipo: string }[];
   resumen: Record<Situacion, number> & { total: number; vencidos_sin_enviar: number };
@@ -309,7 +310,7 @@ export default function Evidences() {
               {movil ? (
                 <div className="b2-ml" style={{ padding: 0 }}>
                   <ul className="b2-ml-list">
-                    {visibles.length === 0 && <li className="b2-ml-vacio"><p role="status">{centro.items.length === 0 ? "Aún no tienes una matriz asignada. Cuando coordinación la asigne, tus entregables aparecerán aquí." : "Ningún entregable coincide con los filtros."}</p></li>}
+                    {visibles.length === 0 && <li className="b2-ml-vacio"><p role="status">{centro.items.length === 0 ? (centro.periodo?.coincide === false && centro.periodo.motivo ? centro.periodo.motivo : "Aún no tienes una matriz asignada para el semestre vigente. Cuando coordinación la asigne, tus entregables aparecerán aquí.") : "Ningún entregable coincide con los filtros."}</p></li>}
                     {visibles.map((i) => {
                       const s = SITUACION[i.situacion];
                       return (
@@ -335,7 +336,7 @@ export default function Evidences() {
                     <span role="columnheader">Evidencia</span>
                     <span role="columnheader">Límite</span>
                   </div>
-                  {visibles.length === 0 && <p className="b2-cola-vacio" role="status">{centro.items.length === 0 ? "Aún no tienes una matriz asignada. Cuando coordinación la asigne, tus entregables aparecerán aquí." : "Ningún entregable coincide con los filtros. Prueba con otra situación, iniciativa o búsqueda."}</p>}
+                  {visibles.length === 0 && <p className="b2-cola-vacio" role="status">{centro.items.length === 0 ? (centro.periodo?.coincide === false && centro.periodo.motivo ? centro.periodo.motivo : "Aún no tienes una matriz asignada para el semestre vigente. Cuando coordinación la asigne, tus entregables aparecerán aquí.") : "Ningún entregable coincide con los filtros. Prueba con otra situación, iniciativa o búsqueda."}</p>}
                   <div className="b2-ev-lista">
                     {visibles.map((i, idx) => {
                       const s = SITUACION[i.situacion];

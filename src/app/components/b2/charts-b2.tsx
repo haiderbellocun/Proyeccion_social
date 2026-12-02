@@ -1,6 +1,6 @@
 // Kit de gráficos B2 para Indicadores y Métricas. Solo presenta valores que entrega el backend: ninguna pieza calcula indicadores.
 // Cada gráfico responde una pregunta (Figura), usa etiquetas con valores y patrones además del color, y ofrece una tabla de datos equivalente.
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Inspector } from "./ui";
 import "./b2-charts.css";
 
@@ -207,6 +207,90 @@ export function ColumnasAgrupadas({ categorias, max = 100, unidad = "%", etiquet
           })}
         </div>
       </div>
+    </div>
+  );
+}
+
+/* ───────── líneas acumuladas: real vs. esperado por semana académica (un solo eje 0–100 %) ───────── */
+export interface PuntoAcumulado {
+  semana: number;
+  corte: string;
+  futuro: boolean;
+  real_pct: number | null;
+  esperado_pct: number | null;
+  brecha_pp: number | null;
+}
+export function LineasAcumuladas({ puntos, semanaCorte, etiqueta }: { puntos: PuntoAcumulado[]; semanaCorte: number | null; etiqueta: string }) {
+  const [hover, setHover] = useState<number | null>(null);
+  // El ancho se mide (no se escala un viewBox fijo): altura y tipografía constantes en cualquier pantalla.
+  const caja = useRef<HTMLDivElement>(null);
+  const [ancho, setAncho] = useState(640);
+  useEffect(() => {
+    const el = caja.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([e]) => setAncho(Math.max(280, Math.round(e.contentRect.width))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const W = ancho, H = 220, L = 36, R = 12, T = 12, B = 26;
+  const n = puntos.length;
+  const x = (i: number) => L + (n <= 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (n - 1));
+  const y = (v: number) => T + (1 - Math.max(0, Math.min(100, v)) / 100) * (H - T - B);
+  const camino = (vals: (number | null)[]) => {
+    let d = "";
+    vals.forEach((v, i) => { if (v == null) return; d += `${d && vals[i - 1] != null ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`; });
+    return d;
+  };
+  const real = puntos.map((p) => p.real_pct);
+  const esp = puntos.map((p) => p.esperado_pct);
+  const iCorte = semanaCorte != null ? puntos.findIndex((p) => p.semana === semanaCorte) : -1;
+  const ultimoReal = real.reduce<number>((acc, v, i) => (v != null ? i : acc), -1);
+  const h = hover != null ? puntos[hover] : null;
+  const paso = W < 520 && n > 8 ? 3 : n > 12 && W < 900 ? 2 : 1;
+  return (
+    <div
+      ref={caja}
+      className="b2-la" role="group" tabIndex={0}
+      aria-label={`${etiqueta}. Usa las flechas izquierda y derecha para recorrer las semanas.`}
+      onMouseLeave={() => setHover(null)} onBlur={() => setHover(null)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowRight") { e.preventDefault(); setHover((v) => Math.min(n - 1, v == null ? Math.max(0, iCorte) : v + 1)); }
+        if (e.key === "ArrowLeft") { e.preventDefault(); setHover((v) => Math.max(0, v == null ? Math.max(0, iCorte) : v - 1)); }
+        if (e.key === "Escape") setHover(null);
+      }}
+    >
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} className="b2-la-svg" aria-hidden="true">
+        {[0, 50, 100].map((m) => (
+          <g key={m}>
+            <line x1={L} x2={W - R} y1={y(m)} y2={y(m)} className="b2-la-grid" />
+            <text x={L - 6} y={y(m) + 4} className="b2-la-ax" textAnchor="end">{m}%</text>
+          </g>
+        ))}
+        {puntos.map((p, i) => (i % paso === 0 || i === iCorte) && (
+          <text key={p.semana} x={x(i)} y={H - 8} className={`b2-la-ax${i === iCorte ? " b2-la-ax-c" : ""}`} textAnchor="middle">S{p.semana}</text>
+        ))}
+        {iCorte >= 0 && <line x1={x(iCorte)} x2={x(iCorte)} y1={T} y2={H - B} className="b2-la-corte" />}
+        {hover != null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} className="b2-la-cross" />}
+        <path d={camino(esp)} className="b2-la-esp" />
+        <path d={camino(real)} className="b2-la-real" />
+        {ultimoReal >= 0 && <circle cx={x(ultimoReal)} cy={y(real[ultimoReal]!)} r={4.5} className="b2-la-pt" />}
+        {ultimoReal >= 0 && <text x={Math.min(x(ultimoReal) + 8, W - R - 40)} y={y(real[ultimoReal]!) - 8} className="b2-la-lbl">Real {pct(real[ultimoReal])}</text>}
+        {hover != null && real[hover] != null && <circle cx={x(hover)} cy={y(real[hover]!)} r={4} className="b2-la-pt" />}
+        {hover != null && esp[hover] != null && <circle cx={x(hover)} cy={y(esp[hover]!)} r={4} className="b2-la-pt-esp" />}
+        {puntos.map((p, i) => (
+          <rect key={p.semana} x={x(i) - (W - L - R) / Math.max(1, n - 1) / 2} y={T} width={(W - L - R) / Math.max(1, n - 1)} height={H - T - B} fill="transparent"
+            onMouseEnter={() => setHover(i)} />
+        ))}
+      </svg>
+      {h && (
+        <div className="b2-la-tip" role="status" style={{ left: `${(100 * x(hover!)) / W}%` }}>
+          <strong>Semana {h.semana}{h.futuro ? " · futura" : ""}</strong>
+          <span><i className="b2-la-sw b2-la-sw-real" />Real: <b>{h.real_pct == null ? "aún no medible" : pct(h.real_pct)}</b></span>
+          <span><i className="b2-la-sw b2-la-sw-esp" />Esperado: <b>{pct(h.esperado_pct)}</b></span>
+          {h.brecha_pp != null && <span>Brecha: <b>{h.brecha_pp > 0 ? "+" : h.brecha_pp < 0 ? "−" : ""}{Math.abs(h.brecha_pp).toLocaleString("es-CO", { maximumFractionDigits: 1 })} pp</b></span>}
+          <small>Corte {h.corte}</small>
+        </div>
+      )}
     </div>
   );
 }

@@ -4,23 +4,23 @@
 // backfill y que el comportamiento actual de la API no cambia.
 //   npm run test:db:setup      (aplica las migraciones, incluida la fase28)
 //   npm run test:integration:protegidos
+// Nota: proysocial_test conserva el conjunto sintético persistente de la revisión local (npm run seed:dev-test, docentes @proysocial.local);
+// las comprobaciones de «sin residuos» excluyen solo esas filas.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { purgarAsignaciones } from "./helpers/purgar-asignaciones.js";
+import { entornoPruebasOk } from "./helpers/base-pruebas.js";
 import { conSemestreActivo } from "./helpers/semestre-activo.js";
 
 process.env.JWT_SECRET ||= "pruebas-historicos-secreto-largo-0123456789abcdef";
 process.env.EMAIL_ENABLED = "false";
 process.env.SMTP_HOST = "";
 
-const DB_OK =
-  process.env.PGDATABASE === "proysocial_test" &&
-  ["localhost", "127.0.0.1", "::1"].includes(process.env.PGHOST || "localhost") &&
-  !process.env.DATABASE_URL &&
-  !process.env.INSTANCE_CONNECTION_NAME;
+// proysocial_test o la base temporal de scripts/test-aislado.js (npm run test:integration:aislada; ver helpers/base-pruebas.js).
+const DB_OK = entornoPruebasOk();
 const skip = DB_OK ? false : "Estas pruebas con escritura solo corren con PGDATABASE=proysocial_test en el servidor local (npm run test:integration:protegidos)";
 
 const { pool } = await import("../../src/db.js");
@@ -92,7 +92,7 @@ const efectiva = (sem) => q(`
 
 before(async () => {
   if (!DB_OK) return;
-  assert.equal((await q("SELECT current_database() AS d"))[0].d, "proysocial_test", "base inesperada: se aborta");
+  assert.equal((await q("SELECT current_database() AS d"))[0].d, process.env.PGDATABASE, "base inesperada: se aborta");
   assert.ok((await q(`SELECT to_regclass('docente_grupo_matriz') AS t`))[0].t, "falta la migración fase28 (npm run test:db:setup)");
   await cleanup();
   for (const [c, d] of [[SEM.a, "2026-02-02"], [SEM.b, "2026-08-03"], [SEM.c, "2027-02-01"]]) await q(`INSERT INTO semestres (codigo, fecha_inicio, fecha_fin, numero_semanas, activo) VALUES ($1, $2::date, $2::date + 111, 16, false)`, [c, d]);
@@ -109,7 +109,7 @@ after(async () => {
   server?.kill();
   if (DB_OK) {
     await cleanup();
-    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM grupos_matriz WHERE nombre LIKE $2)::int g, (SELECT COUNT(*) FROM semestres WHERE codigo = ANY($3::text[]))::int s, (SELECT COUNT(*) FROM docente_grupo_matriz)::int filas, (SELECT COUNT(*) FROM docente_grupo_matriz_incidencias)::int inc`, [`${M}.%`, `${M}%`, Object.values(SEM)]))[0];
+    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM grupos_matriz WHERE nombre LIKE $2)::int g, (SELECT COUNT(*) FROM semestres WHERE codigo = ANY($3::text[]))::int s, (SELECT COUNT(*) FROM docente_grupo_matriz x WHERE NOT EXISTS (SELECT 1 FROM usuarios su WHERE su.id = x.docente_id AND su.correo LIKE '%@proysocial.local'))::int filas, (SELECT COUNT(*) FROM docente_grupo_matriz_incidencias x WHERE NOT EXISTS (SELECT 1 FROM usuarios su WHERE su.id = x.docente_id AND su.correo LIKE '%@proysocial.local'))::int inc`, [`${M}.%`, `${M}%`, Object.values(SEM)]))[0];
     assert.deepEqual(r, { u: 0, g: 0, s: 0, filas: 0, inc: 0 }, "no deben quedar fixtures ni filas del historial");
   }
   await pool.end();

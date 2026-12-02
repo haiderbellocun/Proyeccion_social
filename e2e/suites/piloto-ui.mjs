@@ -4,6 +4,8 @@
 // automatizar) y recorre en Chrome real: docente (matriz → borrador → envío) → administrador (revisión → correcciones) → docente (corrige y
 // reenvía) → administrador (aprueba) → docente (ve la aprobación), más navegación por todas las rutas, permisos y sesión inválida.
 // Requisitos: Chrome, PostgreSQL local con proysocial_test migrada (`npm run test:db:setup` en backend/). Uso: node e2e/suites/piloto-ui.mjs
+// Nota: proysocial_test conserva el conjunto sintético persistente de la revisión local (npm run seed:dev-test, docentes @proysocial.local);
+// las comprobaciones de «sin residuos» excluyen solo esas filas.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -283,7 +285,7 @@ try {
     await q(`UPDATE semestres SET activo = false WHERE codigo = $1`, [SA]);
     await limpiar();
     if (activosPrevios.length) await q(`UPDATE semestres SET activo = true WHERE codigo = ANY($1::text[])`, [activosPrevios]);
-    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM docente_grupo_matriz)::int filas, (SELECT COUNT(*) FROM docente_grupo_matriz_cambios)::int cambios`, [`${M}.%`]))[0];
+    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM docente_grupo_matriz x WHERE NOT EXISTS (SELECT 1 FROM usuarios su WHERE su.id = x.docente_id AND su.correo LIKE '%@proysocial.local'))::int filas, (SELECT COUNT(*) FROM docente_grupo_matriz_cambios x WHERE NOT EXISTS (SELECT 1 FROM usuarios su WHERE su.id = x.docente_id AND su.correo LIKE '%@proysocial.local'))::int cambios`, [`${M}.%`]))[0];
     ok("BD tras limpiar: sin fixtures ni historial residual", r.u === 0 && r.filas === 0 && r.cambios === 0, JSON.stringify(r));
   } catch (e) { ok("limpieza", false, String(e).slice(0, 300)); }
   if (dist) try { fs.rmSync(dist, { recursive: true, force: true }); } catch { /* temporal */ }

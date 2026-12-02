@@ -51,6 +51,8 @@ import {
   plantillasConHistorico,
 } from "../services/historicosService.js";
 import { evidenciasDeEntregables, historialDeEntregable } from "../services/evidenciaService.js";
+import { enAlcance, estadoEsquema } from "../services/permisos.js";
+import { auditar, documentoSegunPermiso, etiquetaRol, leerDocumento, traducirErrorUsuario, validarRol } from "../services/usuariosService.js";
 import { markNotificationsAsRead } from "../services/notificationService.js";
 import {
   emailConfiguration,
@@ -77,6 +79,9 @@ async function loadAdminMatrix(docenteId, db = pool) {
   const [entry] = await loadMatrixForDocentes(db, { docenteId, hoy });
   return entry ? { ...entry, hoy } : null;
 }
+
+/** R3: ids de docentes del alcance del usuario (null = alcance global). Lo calcula la guardia de /admin (permisos.guardiaAdmin). */
+const idsAlcance = (req) => (req.alcance?.global === false ? [...req.alcance.docentes] : null);
 
 const SEMESTRE_REGEX = /^\d{4}[AB]$/;
 function isValidSemestreValue(s) {
@@ -740,6 +745,7 @@ router.get("/reportes-revision", async (req, res) => {
   else if (estado === "todos") filtros.push("COALESCE(e.estado_revision, 'enviado') IN ('enviado', 'observado', 'aprobado')");
   else add("COALESCE(e.estado_revision, 'enviado') = ?", estado);
   if (requestedReportId != null) add("e.id = ?", requestedReportId);
+  if (idsAlcance(req)) add("u.id = ANY(?::int[])", idsAlcance(req));
   if (docenteId != null) add("u.id = ?", docenteId);
   if (texto("docente")) add("TRIM(COALESCE(u.nombre, '') || ' ' || COALESCE(u.apellido, '')) = ?", texto("docente"));
   if (texto("programa")) add("prog.nombre = ?", texto("programa"));
@@ -875,6 +881,13 @@ router.get("/reportes-revision/:id/historial", async (req, res) => {
   const entregableId = Number(req.params.id);
   if (!Number.isInteger(entregableId) || entregableId <= 0) return res.status(400).json({ error: "id inválido" });
   try {
+    if (idsAlcance(req)) {
+      const dueno = (await pool.query(
+        `SELECT COALESCE(e.docente_id, p.docente_responsable_id) AS docente_id FROM proyecto_entregables e
+         JOIN proyecto_semanas s ON s.id = e.proyecto_semana_id JOIN proyectos p ON p.id = s.proyecto_id WHERE e.id = $1`, [entregableId]
+      )).rows[0];
+      if (!dueno || !enAlcance(req.alcance, dueno.docente_id)) return res.status(404).json({ error: "Reporte no encontrado" });
+    }
     res.json(await historialDeEntregable(pool, entregableId));
   } catch (error) {
     responderError(res, error, "Error en GET /admin/reportes-revision/:id/historial");
@@ -938,8 +951,9 @@ router.get("/docentes", async (req, res) => {
       `
       SELECT COUNT(*)::int AS total
       FROM usuarios u
-      WHERE u.rol = 'docente'
-      `
+      WHERE u.rol = 'docente' AND ($1::int[] IS NULL OR u.id = ANY($1::int[]))
+      `,
+      [idsAlcance(req)]
     );
     const result = await pool.query(
       `
@@ -988,12 +1002,12 @@ router.get("/docentes", async (req, res) => {
       LEFT JOIN escuelas e ON e.id = p.escuela_id
       LEFT JOIN grupos_matriz gm
         ON gm.id = u.grupo_matriz_id
-      WHERE u.rol = 'docente'
+      WHERE u.rol = 'docente' AND ($3::int[] IS NULL OR u.id = ANY($3::int[]))
       ORDER BY escuela_nombre, programa_nombre, u.apellido, u.nombre
       LIMIT $1 OFFSET $2
       `
       ,
-      [limit, offset]
+      [limit, offset, idsAlcance(req)]
     );
 
     const docentes = result.rows.map((row) => ({
@@ -1050,10 +1064,16 @@ router.get("/semestres", async (_req, res) => {
       ORDER BY s.fecha_inicio DESC
       `
     );
-    const detalle = result.rows || [];
+    // estado_periodo es DERIVADO (no se almacena ni se reescribe nada): cerrado = terminó antes de hoy (Bogotá); futuro = aún no empieza.
+    const hoy = hoyBogota();
+    const detalle = (result.rows || []).map((r) => {
+      const inicio = toDateOnlyISO(r.fecha_inicio);
+      const fin = toDateOnlyISO(r.fecha_fin);
+      return { ...r, estado_periodo: fin && fin < hoy ? "cerrado" : inicio && inicio > hoy ? "futuro" : "en_curso" };
+    });
     const semestres = detalle.map((r) => r.codigo).filter(Boolean);
     const activo = detalle.find((r) => r.activo) || null;
-    res.json({ semestres, detalle, activo });
+    res.json({ semestres, detalle, activo, hoy });
   } catch (error) {
     console.error("Error en GET /admin/semestres", error);
     res.status(500).json({ error: "Error interno" });
@@ -2119,9 +2139,10 @@ router.get("/usuarios", async (req, res) => {
       `
       SELECT COUNT(*)::int AS total
       FROM usuarios u
-      WHERE u.rol IN ('docente', 'admin')
+      WHERE u.rol IN ('admin', 'coordinacion', 'gestor', 'analista', 'pasante', 'docente')
       `
     );
+    const esq = await estadoEsquema(pool);
     const result = await pool.query(
       `
       SELECT
@@ -2136,6 +2157,7 @@ router.get("/usuarios", async (req, res) => {
         u.regional,
         u.link_drive,
         u.grupo_matriz_id,
+        ${esq.documento ? "u.tipo_documento, u.numero_documento," : ""}
         p.nombre   AS programa_nombre,
         COALESCE(e.nombre, 'Sin escuela') AS escuela_nombre,
         gm.nombre AS grupo_matriz_nombre
@@ -2143,7 +2165,7 @@ router.get("/usuarios", async (req, res) => {
       LEFT JOIN programas p ON p.id = u.programa_id
       LEFT JOIN escuelas e ON e.id = p.escuela_id
       LEFT JOIN grupos_matriz gm ON gm.id = u.grupo_matriz_id
-      WHERE u.rol IN ('docente', 'admin')
+      WHERE u.rol IN ('admin', 'coordinacion', 'gestor', 'analista', 'pasante', 'docente')
       ORDER BY escuela_nombre, programa_nombre, u.apellido, u.nombre
       LIMIT $1 OFFSET $2
       `,
@@ -2155,7 +2177,7 @@ router.get("/usuarios", async (req, res) => {
       name: `${row.nombre} ${row.apellido}`,
       email: row.correo,
       rol: row.rol,
-      role: row.rol === "admin" ? "Administrador" : "Docente",
+      role: etiquetaRol(row.rol),
       program: row.programa_nombre || "Sin programa",
       school: row.escuela_nombre,
       status: row.estado === "activo" ? "active" : "delayed",
@@ -2166,10 +2188,13 @@ router.get("/usuarios", async (req, res) => {
       programa_id: row.programa_id || null,
       grupo_matriz_id: row.grupo_matriz_id || null,
       grupo_matriz_nombre: row.grupo_matriz_nombre || null,
+      // R6: listado de gestión de usuarios (solo usuarios.gestionar): documento completo; nunca en endpoints públicos ni de docentes.
+      documento: esq.documento ? documentoSegunPermiso(req.permisos, row.tipo_documento, row.numero_documento) : null,
     }));
 
     res.json({
       usuarios,
+      esquema: { roles: esq.roles, documento: esq.documento },
       data: usuarios,
       pagination: {
         page,
@@ -2211,9 +2236,16 @@ router.put("/usuarios/:id", async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     return res.status(400).json({ error: "correo no es válido" });
   }
-  const rolDb = rol === "admin" ? "admin" : rol === "docente" ? "docente" : null;
-  if (!rolDb) {
-    return res.status(400).json({ error: "rol debe ser admin o docente" });
+  let rolDb;
+  let documento;
+  try {
+    rolDb = await validarRol(pool, rol);
+    documento = leerDocumento(req.body);
+    if (documento.cambia && !(await estadoEsquema(pool)).documento) {
+      return res.status(503).json({ error: "El documento de identidad requiere la migración fase30 (pendiente de aprobación).", codigo: "ESQUEMA_PENDIENTE" });
+    }
+  } catch (error) {
+    return responderError(res, error, "Error en PUT /admin/usuarios/:id");
   }
 
   const progId =
@@ -2249,7 +2281,7 @@ router.put("/usuarios/:id", async (req, res) => {
       `
       SELECT id, correo, rol, estado, programa_id, tipo_docente, regional, link_drive, grupo_matriz_id
       FROM usuarios
-      WHERE id = $1 AND rol IN ('docente', 'admin')
+      WHERE id = $1 AND rol IN ('admin', 'coordinacion', 'gestor', 'analista', 'pasante', 'docente')
       FOR UPDATE
       `,
       [userId]
@@ -2353,7 +2385,7 @@ router.put("/usuarios/:id", async (req, res) => {
         foto_url = CASE WHEN correo <> LOWER(TRIM($3)) THEN NULL ELSE foto_url END,
         ultimo_acceso = CASE WHEN correo <> LOWER(TRIM($3)) THEN NULL ELSE ultimo_acceso END
       WHERE id = $10
-        AND rol IN ('docente', 'admin')
+        AND rol IN ('admin', 'coordinacion', 'gestor', 'analista', 'pasante', 'docente')
       RETURNING id, nombre, apellido, correo, rol, programa_id, estado,
                 tipo_docente, regional, link_drive, grupo_matriz_id
       `,
@@ -2371,6 +2403,19 @@ router.put("/usuarios/:id", async (req, res) => {
       ]
     );
     const u = r.rows[0];
+    if (documento.cambia) {
+      await client.query(`UPDATE usuarios SET tipo_documento = $1, numero_documento = $2 WHERE id = $3`, [documento.tipo, documento.numero, userId]);
+    }
+    // Auditoría de operaciones sensibles (sin datos personales en el detalle: solo qué cambió).
+    if (current.rol !== rolDb) {
+      await auditar(client, { actorId: req.user.id, accion: "usuario.cambio_rol", entidad: "usuario", entidadId: userId, detalle: { de: current.rol, a: rolDb } });
+    }
+    if (current.estado !== stateDb) {
+      await auditar(client, { actorId: req.user.id, accion: "usuario.cambio_estado", entidad: "usuario", entidadId: userId, detalle: { de: current.estado, a: stateDb } });
+    }
+    if (documento.cambia) {
+      await auditar(client, { actorId: req.user.id, accion: documento.numero ? "usuario.documento_actualizado" : "usuario.documento_retirado", entidad: "usuario", entidadId: userId, detalle: { tipo: documento.tipo } });
+    }
     if (cambiaGrupo && grupoFinal !== null) {
       await cambiarGrupoTx(client, { docenteId: userId, grupoId: grupoFinal, actorId: req.user.id, motivo: motivoGrupo });
       u.grupo_matriz_id = grupoFinal;
@@ -2406,7 +2451,7 @@ router.put("/usuarios/:id", async (req, res) => {
       apellido: u.apellido,
       name: `${u.nombre} ${u.apellido}`,
       email: u.correo,
-      role: u.rol === "admin" ? "Administrador" : "Docente",
+      role: etiquetaRol(u.rol),
       rol: u.rol,
       programa_id: u.programa_id,
       program: programaNombre || "Sin programa",
@@ -2421,6 +2466,8 @@ router.put("/usuarios/:id", async (req, res) => {
     });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
+    const traducido = traducirErrorUsuario(error);
+    if (traducido) return responderError(res, traducido, "Error en PUT /admin/usuarios/:id");
     if (error?.code === "23505") {
       return res.status(409).json({ error: "Ya existe un usuario con ese correo" });
     }
@@ -2448,7 +2495,7 @@ router.delete("/usuarios/:id", async (req, res) => {
     // Serializa con cualquier otro cambio que pueda dejar al sistema sin administradores activos.
     await client.query("SELECT pg_advisory_xact_lock($1)", [LOCK_ADMINISTRADORES]);
     const u = await client.query(
-      `SELECT id, rol, estado, nombre, apellido FROM usuarios WHERE id = $1 AND rol IN ('docente', 'admin') FOR UPDATE`,
+      `SELECT id, rol, estado, nombre, apellido FROM usuarios WHERE id = $1 AND rol IN ('admin', 'coordinacion', 'gestor', 'analista', 'pasante', 'docente') FOR UPDATE`,
       [userId]
     );
     if (u.rowCount === 0) {
@@ -2527,8 +2574,15 @@ router.post("/usuarios", async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     return res.status(400).json({ error: "correo no es válido" });
   }
-  if (!["admin", "docente"].includes(rol)) {
-    return res.status(400).json({ error: "rol debe ser admin o docente" });
+  let documento;
+  try {
+    if ((await validarRol(pool, rol)) !== rol) return res.status(400).json({ error: "rol debe enviarse en minúsculas (p. ej. analista)" });
+    documento = leerDocumento(req.body);
+    if (documento.cambia && documento.numero && !(await estadoEsquema(pool)).documento) {
+      return res.status(503).json({ error: "El documento de identidad requiere la migración fase30 (pendiente de aprobación).", codigo: "ESQUEMA_PENDIENTE" });
+    }
+  } catch (error) {
+    return responderError(res, error, "Error en POST /admin/usuarios");
   }
   const normalizedLink = normalizeOptionalHttpsUrl(link_drive);
   if (normalizedLink.error) {
@@ -2611,6 +2665,10 @@ router.post("/usuarios", async (req, res) => {
     );
 
     const created = result.rows[0];
+    if (documento.cambia && documento.numero) {
+      await client.query(`UPDATE usuarios SET tipo_documento = $1, numero_documento = $2 WHERE id = $3`, [documento.tipo, documento.numero, created.id]);
+    }
+    await auditar(client, { actorId: req.user.id, accion: "usuario.creado", entidad: "usuario", entidadId: created.id, detalle: { rol: created.rol, con_documento: Boolean(documento.numero) } });
     if (rol === "docente" && groupId !== null) {
       await cambiarGrupoTx(client, {
         docenteId: created.id,
@@ -2643,7 +2701,8 @@ router.post("/usuarios", async (req, res) => {
       id: created.id,
       name: `${created.nombre} ${created.apellido}`,
       email: created.correo,
-      role: created.rol === "admin" ? "Administrador" : "Docente",
+      role: etiquetaRol(created.rol),
+      rol: created.rol,
       program: programaNombreCreado || "Sin programa",
       school: escuelaNombreCreada || "Sin escuela",
       status: created.estado === "activo" ? "active" : "delayed",
@@ -2651,6 +2710,8 @@ router.post("/usuarios", async (req, res) => {
     });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
+    const traducido = traducirErrorUsuario(error);
+    if (traducido) return responderError(res, traducido, "Error en POST /admin/usuarios");
     if (error?.code === "23505") {
       return res.status(409).json({ error: "Ya existe un usuario con ese correo" });
     }
@@ -2671,7 +2732,9 @@ router.get("/proyectos", async (req, res) => {
       `
       SELECT COUNT(*)::int AS total
       FROM proyectos p
-      `
+      WHERE ($1::int[] IS NULL OR p.docente_responsable_id = ANY($1::int[]) OR EXISTS (SELECT 1 FROM proyecto_docentes pdx WHERE pdx.proyecto_id = p.id AND pdx.docente_id = ANY($1::int[])))
+      `,
+      [idsAlcance(req)]
     );
     const result = await pool.query(
       `
@@ -2695,11 +2758,12 @@ router.get("/proyectos", async (req, res) => {
       LEFT JOIN usuarios u ON u.id = p.docente_responsable_id
       LEFT JOIN programas prog ON prog.id = p.programa_id
       LEFT JOIN escuelas esc ON esc.id = prog.escuela_id
+      WHERE ($3::int[] IS NULL OR p.docente_responsable_id = ANY($3::int[]) OR EXISTS (SELECT 1 FROM proyecto_docentes pdx WHERE pdx.proyecto_id = p.id AND pdx.docente_id = ANY($3::int[])))
       ORDER BY p.fecha_inicio DESC, p.id DESC
       LIMIT $1 OFFSET $2
       `
       ,
-      [limit, offset]
+      [limit, offset, idsAlcance(req)]
     );
 
     const proyectos = result.rows.map((row) => ({
@@ -2819,6 +2883,11 @@ router.get("/proyectos/:id/docentes", async (req, res) => {
   }
 
   try {
+    const ids = idsAlcance(req);
+    if (ids) {
+      const visible = await pool.query(`SELECT 1 FROM proyectos p WHERE p.id = $1 AND ($2::int[] IS NULL OR p.docente_responsable_id = ANY($2::int[]) OR EXISTS (SELECT 1 FROM proyecto_docentes pdx WHERE pdx.proyecto_id = p.id AND pdx.docente_id = ANY($2::int[])))`, [proyectoId, ids]);
+      if (visible.rowCount === 0) return res.status(404).json({ error: "Iniciativa no encontrada" });
+    }
     const result = await pool.query(
       `
       SELECT
@@ -2830,10 +2899,10 @@ router.get("/proyectos/:id/docentes", async (req, res) => {
       FROM proyecto_docentes pd
       JOIN usuarios u ON u.id = pd.docente_id
       LEFT JOIN programas p ON p.id = u.programa_id
-      WHERE pd.proyecto_id = $1
+      WHERE pd.proyecto_id = $1 AND ($2::int[] IS NULL OR u.id = ANY($2::int[]))
       ORDER BY u.apellido, u.nombre
       `,
-      [proyectoId]
+      [proyectoId, ids]
     );
 
     const docentes = result.rows.map((row) => ({
@@ -3995,9 +4064,11 @@ router.get("/docentes/:docenteId/perfil", async (req, res) => {
   }
 
   try {
+    const esqDoc = (await estadoEsquema(pool)).documento;
     const user = await pool.query(
       `
       SELECT
+        ${esqDoc ? "u.tipo_documento, u.numero_documento," : ""}
         u.id,
         u.nombre,
         u.apellido,
@@ -4040,6 +4111,8 @@ router.get("/docentes/:docenteId/perfil", async (req, res) => {
       apellido: row.apellido,
       correo: row.correo,
       rol: row.rol,
+      // R6: completo, enmascarado o ausente según el permiso de quien consulta.
+      documento: esqDoc ? documentoSegunPermiso(req.permisos, row.tipo_documento, row.numero_documento) : null,
       tipo_docente: row.tipo_docente,
       regional: row.regional,
       link_drive: row.link_drive,
@@ -4374,7 +4447,7 @@ router.delete(
 // Seguimiento operativo: lectura consolidada con las fórmulas oficiales (ver services/seguimientoService.js).
 router.get("/seguimiento", async (req, res) => {
   try {
-    res.json(await consultarSeguimiento(pool, req.query));
+    res.json(await consultarSeguimiento(pool, req.query, { alcance: req.alcance }));
   } catch (error) {
     responderError(res, error, "Error en GET /admin/seguimiento");
   }
@@ -4382,7 +4455,7 @@ router.get("/seguimiento", async (req, res) => {
 
 router.get("/seguimiento/docentes/:id", async (req, res) => {
   try {
-    res.json(await consultarSeguimientoDocente(pool, req.params.id, req.query));
+    res.json(await consultarSeguimientoDocente(pool, req.params.id, req.query, { permisos: req.permisos }));
   } catch (error) {
     responderError(res, error, "Error en GET /admin/seguimiento/docentes/:id");
   }

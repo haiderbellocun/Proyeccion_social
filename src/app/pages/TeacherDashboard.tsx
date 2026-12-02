@@ -1,5 +1,6 @@
 // Mi panel (docente) — diseño B2. Todo sale de GET /docente/:id/dashboard-stats; no se recalcula nada en el frontend.
 // La versión anterior (Tinta) se conserva en TeacherDashboardTinta.tsx.
+import { textoPeriodo, type PeriodoDocente } from "../lib/periodoDocente";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -46,6 +47,7 @@ export default function TeacherDashboard() {
   const [observados, setObservados] = useState<UpcomingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [periodo, setPeriodo] = useState<PeriodoDocente | null>(null);
   const [recarga, setRecarga] = useState(0);
   const [filtro, setFiltro] = useState<Filtro>("todos");
   const [col, setCol] = useState({ p: "#503296", bar: "#666b7f", t: "#6b6878", l: "#e6e5ea" });
@@ -81,6 +83,7 @@ export default function TeacherDashboard() {
         setConteos(data.conteos ?? { pendientes: 0, observados: 0, vencidos: 0, en_revision: 0 });
         setProximo(data.proximo_entregable ?? null);
         setObservados(Array.isArray(data.observados) ? data.observados : []);
+        setPeriodo(data.periodo ?? null);
       } catch (err) {
         console.error(err);
         if (!cancelado) {
@@ -129,7 +132,7 @@ export default function TeacherDashboard() {
           <header className="b2-pg-h">
             <div>
               <h1 className="b2-pg-t">Hola, {nombre}</h1>
-              <p className="b2-pg-s">{loading ? "Cargando tu seguimiento…" : `${etiquetaSemana(semana)} · avance según tu matriz de seguimiento`}{semaforo && !loading ? <> · <b>{semaforo.label}</b></> : null}</p>
+              <p className="b2-pg-s">{loading ? "Cargando tu seguimiento…" : periodo?.coincide === false ? textoPeriodo(periodo) : `${periodo ? `Semestre ${periodo.semestre} · ` : ""}${etiquetaSemana(semana)} · avance según tu matriz de seguimiento`}{semaforo && !loading ? <> · <b>{semaforo.label}</b></> : null}</p>
             </div>
             <div className="b2-pg-acc">
               <button type="button" className="b2-btn" onClick={() => navigate("/docente/matriz")}><ISeguimiento width={16} height={16} />Ver matriz</button>
@@ -138,7 +141,9 @@ export default function TeacherDashboard() {
           </header>
 
           {error && <div className="b2-alert" role="alert"><span>{error}</span><button type="button" className="b2-btn b2-btn-sm" onClick={() => setRecarga((n) => n + 1)}>Reintentar</button></div>}
-          {sinMatriz && <div className="b2-callout"><strong>Aún no tienes una matriz asignada</strong><p>Cuando coordinación te asigne un grupo de matriz, aquí verás tu avance, tus vencimientos y tus próximas entregas.</p></div>}
+          {sinMatriz && (periodo?.coincide === false && periodo.motivo
+            ? <div className="b2-callout" role="status"><strong>{periodo.semestre ? `Sin actividades en el semestre ${periodo.semestre}` : "Sin semestre activo"}</strong><p>{periodo.motivo}</p></div>
+            : <div className="b2-callout"><strong>Aún no tienes una matriz asignada</strong><p>Cuando coordinación te asigne un grupo de matriz, aquí verás tu avance, tus vencimientos y tus próximas entregas.</p></div>)}
 
           <div className="b2-pg-cols">
             <div className="b2-pg-col">

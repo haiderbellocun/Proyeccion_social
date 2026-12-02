@@ -1,6 +1,8 @@
 // Seguimiento operativo: GET /admin/seguimiento y /admin/seguimiento/docentes/:id contra PostgreSQL REAL (solo `proysocial_test`).
 // Cada cifra se compara con consultas SQL INDEPENDIENTES (no reutilizan el servicio) y con las demás pantallas (Avance consolidado, Métricas,
 // Dashboard, Indicadores por grupo). Datos sintéticos con prefijo TST_SG; se eliminan al terminar.
+// Nota: proysocial_test conserva el conjunto sintético persistente de la revisión local (npm run seed:dev-test, docentes @proysocial.local);
+// las comprobaciones de «sin residuos» excluyen solo esas filas.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -57,7 +59,7 @@ after(async () => {
   server?.kill();
   if (DB_OK) {
     await desmontar(pool, ctx);
-    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM grupos_matriz WHERE nombre LIKE $2)::int g, (SELECT COUNT(*) FROM docente_grupo_matriz)::int filas`, [`${M}.%`, `${M}%`]))[0];
+    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM grupos_matriz WHERE nombre LIKE $2)::int g, (SELECT COUNT(*) FROM docente_grupo_matriz x WHERE NOT EXISTS (SELECT 1 FROM usuarios su WHERE su.id = x.docente_id AND su.correo LIKE '%@proysocial.local'))::int filas`, [`${M}.%`, `${M}%`]))[0];
     assert.deepEqual(r, { u: 0, g: 0, filas: 0 }, "no deben quedar fixtures");
   }
   await pool.end();

@@ -446,7 +446,11 @@ test("10c. el cambio de semestre de un grupo con historia se bloquea (con docent
 test("11. dos administradores que se desactivan o eliminan a la vez nunca dejan el sistema sin administradores activos", { skip }, async () => {
   // Se aísla el escenario: solo deben existir estos dos administradores activos.
   await q(`UPDATE usuarios SET estado = 'inactivo' WHERE rol = 'admin' AND correo ILIKE $1`, [`${M}.%`]);
+  // El conjunto sintético persistente de la revisión local (npm run seed:dev-test) tiene admin@proysocial.local: se desactiva durante
+  // la prueba y se reactiva al terminar (finally), para que la regla «queda al menos un administrador» se pruebe con solo dos.
+  const sembrados = (await q(`UPDATE usuarios SET estado = 'inactivo' WHERE rol = 'admin' AND estado = 'activo' AND correo LIKE '%@proysocial.local' RETURNING id`)).map((r) => r.id);
   const otros = (await q(`SELECT COUNT(*)::int n FROM usuarios WHERE rol = 'admin' AND estado = 'activo'`))[0].n;
+  if (otros !== 0 && sembrados.length) await q(`UPDATE usuarios SET estado = 'activo' WHERE id = ANY($1::int[])`, [sembrados]);
   assert.equal(otros, 0, "la base de pruebas no debe tener otros administradores activos");
   const nuevoAdmin = async (n) => (await q(`INSERT INTO usuarios (nombre, apellido, correo, rol, estado) VALUES ($1, 'Par', $2, 'admin', 'activo') RETURNING id, nombre, apellido, correo, rol`, [`${M}_P${n}`, `${M}.par${n}@test.local`]))[0];
   const activos = async () => (await q(`SELECT COUNT(*)::int n FROM usuarios WHERE rol = 'admin' AND estado = 'activo'`))[0].n;
@@ -473,6 +477,7 @@ test("11. dos administradores que se desactivan o eliminan a la vez nunca dejan 
   } finally {
     await q(`DELETE FROM usuarios WHERE correo ILIKE $1`, [`${M}.par%`]);
     await q(`UPDATE usuarios SET estado = 'activo' WHERE rol = 'admin' AND correo ILIKE $1`, [`${M}.Admin%`]);
+    if (sembrados.length) await q(`UPDATE usuarios SET estado = 'activo' WHERE id = ANY($1::int[])`, [sembrados]);
   }
 });
 
@@ -538,11 +543,24 @@ test("13. las evidencias, versiones y reportes aprobados conservan sus referenci
   assert.ok(ev.every((x) => x.plantilla_id != null && x.docente_id != null && x.semestre === S1));
   const eventos = await q(`SELECT tipo, plantilla_id, docente_id FROM entregable_eventos WHERE entregable_id = $1`, [ctx.ent.a]);
   assert.ok(eventos.length >= 2 && eventos.every((x) => x.plantilla_id === ctx.tpl.a));
-  // El docente sigue viendo su matriz con el aprobado.
-  const matriz = await api(`/docente/${ctx.u.d1.id}/matriz`, tokens.d1);
-  assert.equal(matriz.status, 200);
-  const item = matriz.data.items.find((i) => i.id === ctx.tpl.a);
-  assert.equal(item.estado, "aprobado");
+  // El docente sigue viendo su matriz con el aprobado mientras S1 es el semestre activo.
+  // (R1, observaciones del piloto: el portal docente muestra solo el semestre ACTIVO; por eso se activa S1 de forma temporal.)
+  await conSemestreActivo(q, S1, async () => {
+    const matriz = await api(`/docente/${ctx.u.d1.id}/matriz`, tokens.d1);
+    assert.equal(matriz.status, 200);
+    const item = matriz.data.items.find((i) => i.id === ctx.tpl.a);
+    assert.equal(item.estado, "aprobado");
+  });
+  // Con otro semestre activo el portal no mezcla S1 con el periodo vigente, pero el aprobado sigue intacto para coordinación.
+  const oculta = await api(`/docente/${ctx.u.d1.id}/matriz`, tokens.d1);
+  assert.equal(oculta.status, 200);
+  if (oculta.data.periodo?.semestre !== S1) {
+    assert.equal(oculta.data.items.length, 0);
+    assert.equal(oculta.data.periodo.coincide, false);
+  }
+  const admin = await api(`/admin/docentes/${ctx.u.d1.id}/matriz`, tokens.adminA);
+  assert.equal(admin.status, 200);
+  assert.equal((admin.data.items ?? admin.data.matriz ?? []).find((i) => i.id === ctx.tpl.a)?.estado, "aprobado");
 });
 
 test("14. las eliminaciones legítimas siguen funcionando: plantilla, grupo y semestre sin historia", { skip }, async () => {

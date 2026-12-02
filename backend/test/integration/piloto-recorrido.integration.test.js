@@ -3,6 +3,8 @@
 // Roles y casos: un administrador; un docente con matriz importada y entregables; un docente con entregables observados; un docente sin
 // matriz; un docente inactivo; un semestre activo y uno anterior; una matriz importada por la API (con asignación de docente).
 // Recorrido principal: consulta → borrador → envío → revisión → observación → corrección → reenvío → aprobación → indicadores/historial.
+// Nota: proysocial_test conserva el conjunto sintético persistente de la revisión local (npm run seed:dev-test, docentes @proysocial.local);
+// las comprobaciones de «sin residuos» excluyen solo esas filas.
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -125,7 +127,7 @@ after(async () => {
     await q(`UPDATE semestres SET activo = false WHERE codigo = ANY($1::text[])`, [[SA, SP]]);
     await cleanup();
     if (activosPrevios.length) await q(`UPDATE semestres SET activo = true WHERE codigo = ANY($1::text[])`, [activosPrevios]);
-    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM grupos_matriz WHERE nombre LIKE $2)::int g, (SELECT COUNT(*) FROM docente_grupo_matriz)::int filas, (SELECT COUNT(*) FROM proyectos WHERE titulo LIKE $2)::int p`, [`${M}.%`, `${M}%`]))[0];
+    const r = (await q(`SELECT (SELECT COUNT(*) FROM usuarios WHERE correo ILIKE $1)::int u, (SELECT COUNT(*) FROM grupos_matriz WHERE nombre LIKE $2)::int g, (SELECT COUNT(*) FROM docente_grupo_matriz x WHERE NOT EXISTS (SELECT 1 FROM usuarios su WHERE su.id = x.docente_id AND su.correo LIKE '%@proysocial.local'))::int filas, (SELECT COUNT(*) FROM proyectos WHERE titulo LIKE $2)::int p`, [`${M}.%`, `${M}%`]))[0];
     assert.deepEqual(r, { u: 0, g: 0, filas: 0, p: 0 }, "no deben quedar fixtures");
   }
   await pool.end();

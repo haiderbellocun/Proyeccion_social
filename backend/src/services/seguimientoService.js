@@ -10,10 +10,13 @@
 // Un entregable «enviado durante la semana» aunque estuviera programado para otra se cuenta APARTE (`enviados_fuera_del_periodo`).
 // Zona horaria America/Bogotá (hoyBogota / fechaBogota). Sin migraciones ni tablas nuevas.
 import {
-  ErrorNegocio, buildMatrixStats, calcularMetricas, etiquetaMes, fechaBogota, hoyBogota, itemParaApi, loadAssignedInitiativesMap,
-  loadMatrixForDocentes, round1, semanaActual, sumarDias,
+  ErrorNegocio, avanceAcumulado, buildMatrixStats, calcularMetricas, etiquetaMes, evolucionAcumulada, fechaBogota, hoyBogota, itemParaApi,
+  loadAssignedInitiativesMap, loadMatrixForDocentes, round1, semanaActual, sumarDias,
 } from "./matrizService.js";
 import { construirAlcance, leerSemestreParam, resolverSemestre } from "./semestreAlcance.js";
+import { estadoEsquema } from "./permisos.js";
+import { mapaResponsables } from "./responsablesService.js";
+import { documentoSegunPermiso } from "./usuariosService.js";
 
 export const ESTADOS_FILTRO = ["pendiente", "no_iniciado", "borrador", "enviado", "observado", "aprobado", "vencido"];
 const TIPOS_INICIATIVA = ["proyecto", "actividad", "convenio"];
@@ -33,6 +36,11 @@ export const DEFINICIONES = Object.freeze({
   pendientes_revision: "Entregables enviados que esperan la revisión de coordinación (estado «enviado»).",
   observados: "Entregables devueltos al docente con observaciones.",
   semana_actual: "Entregables programados para la semana académica en curso hoy (independiente del periodo elegido).",
+  avance_real_acumulado: "Aprobados con fecha de aprobación hasta el corte ÷ total de la matriz del semestre (población filtrada). Enviar no es aprobar.",
+  avance_esperado_acumulado: "Entregables con fecha límite hasta el corte ÷ total de la matriz del semestre (mismo criterio que «exigible»).",
+  brecha_acumulada: "Avance real − avance esperado al corte, en puntos porcentuales. Negativa = atraso.",
+  corte_acumulado: "Semana de corte: la elegida en el filtro de semana o, sin filtro, la semana en curso (corte = hoy). Semestre cerrado: la última semana.",
+  programados_a_la_fecha: "Entregables programados en las semanas 1 a la de corte. Se reparten SIN duplicados en aprobados, en revisión, pendientes (sin vencer) y vencidos según su estado actual.",
 });
 
 const pct1 = (a, b) => (b > 0 ? round1((100 * a) / b) : null);
@@ -43,6 +51,22 @@ function entero(valor, nombre, { min = 1, max = 2_147_483_647 } = {}) {
   const n = Number(String(valor).trim());
   if (!Number.isInteger(n) || n < min || n > max) throw new ErrorNegocio(400, "FILTRO_INVALIDO", `El filtro ${nombre} no es válido.`);
   return n;
+}
+
+/** ?analista_id=3,5 o ?analista_id=sin (docentes sin analista vigente). Devuelve null (sin filtro) o { ids:Set, sin:boolean }. */
+function leerResponsables(valor, nombre) {
+  if (valor == null || String(valor).trim() === "") return null;
+  if (Array.isArray(valor) || typeof valor === "object") throw new ErrorNegocio(400, "FILTRO_INVALIDO", `El filtro ${nombre} debe enviarse una sola vez.`);
+  const partes = String(valor).split(",").map((x) => x.trim()).filter(Boolean);
+  if (partes.length === 0 || partes.length > 50) throw new ErrorNegocio(400, "FILTRO_INVALIDO", `El filtro ${nombre} no es válido.`);
+  const ids = new Set();
+  let sin = false;
+  for (const p of partes) {
+    if (p === "sin") { sin = true; continue; }
+    if (!/^\d{1,9}$/.test(p) || Number(p) <= 0) throw new ErrorNegocio(400, "FILTRO_INVALIDO", `El filtro ${nombre} no es válido.`);
+    ids.add(Number(p));
+  }
+  return { ids, sin };
 }
 
 export function leerFiltros(query = {}) {
@@ -70,6 +94,8 @@ export function leerFiltros(query = {}) {
     // periodo=semestre: sin semana ni mes, el periodo es TODO el semestre (en lugar de la semana en curso).
     todoElSemestre: texto(query.periodo, "periodo") === "semestre",
     estado,
+    analistas: leerResponsables(query.analista_id, "analista_id"),
+    gestores: leerResponsables(query.gestor_id, "gestor_id"),
   };
 }
 
@@ -148,7 +174,9 @@ async function cargarContexto(db, semestre, hoy) {
 }
 
 /** GET /admin/seguimiento — tarjetas, tabla por docente, gráficos y opciones de filtro (una sola población coherente). */
-export async function consultarSeguimiento(db, query = {}) {
+const alcance_global = (a) => a.global === true;
+
+export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsuario = { global: true } } = {}) {
   const hoy = hoyBogota();
   const f = leerFiltros(query);
   const semestre = await resolverSemestre(db, leerSemestreParam(query));
@@ -156,7 +184,16 @@ export async function consultarSeguimiento(db, query = {}) {
   const periodo = resolverPeriodo(f, calendario, hoy);
   const semActual = semanaActual(calendario, hoy);
   const ctx = await cargarContexto(db, semestre, hoy);
-  const entradas = semestre.codigo ? await loadMatrixForDocentes(db, { semestre: semestre.codigo, hoy }) : [];
+  // Alcance (R3): gestor, analista y pasante solo ven a sus docentes asignados; el resto de la pantalla se calcula sobre ese subconjunto.
+  const entradas = (semestre.codigo ? await loadMatrixForDocentes(db, { semestre: semestre.codigo, hoy }) : [])
+    .filter((e) => alcanceUsuario.global || alcanceUsuario.docentes.has(e.docente.id));
+  const esquema = await estadoEsquema(db);
+  const responsables = esquema.roles && semestre.codigo ? await mapaResponsables(db, semestre.codigo) : new Map();
+  if (!esquema.roles && (f.analistas || f.gestores)) {
+    throw new ErrorNegocio(503, "ESQUEMA_PENDIENTE", "Los filtros por analista y gestor requieren la migración fase29 (pendiente de aprobación).");
+  }
+  const respDe = (id) => responsables.get(id) ?? { analista: null, gestor: null, pasante: null };
+  const coincideResp = (filtro, r) => !filtro || (r ? filtro.ids.has(r.id) : filtro.sin);
   const estados = entradas.length
     ? new Map((await db.query(`SELECT id, estado FROM usuarios WHERE id = ANY($1::int[])`, [entradas.map((e) => e.docente.id)])).rows.map((r) => [Number(r.id), r.estado]))
     : new Map();
@@ -175,6 +212,7 @@ export async function consultarSeguimiento(db, query = {}) {
     .filter((e) => f.docenteId == null || e.docente.id === f.docenteId)
     .filter((e) => f.programaId == null || e.docente.programa_id === f.programaId)
     .filter((e) => f.escuelaId == null || programaDe(e)?.escuela_id === f.escuelaId)
+    .filter((e) => coincideResp(f.analistas, respDe(e.docente.id).analista) && coincideResp(f.gestores, respDe(e.docente.id).gestor))
     .map((e) => ({ ...e, items: e.items.filter(filtroIniciativa) }))
     .filter((e) => (f.iniciativaId == null && !f.tipoIniciativa) || e.items.length > 0);
   const poblacion = baseSinGrupo.filter((e) => f.grupoId == null || e.docente.grupo_id === f.grupoId);
@@ -204,6 +242,7 @@ export async function consultarSeguimiento(db, query = {}) {
       tipo_docente: e.docente.tipo_docente,
       estado_usuario: estados.get(e.docente.id) ?? "activo",
       iniciativas: (iniciativasPorDocente.get(e.docente.id) ?? []).map((i) => ({ id: i.id, titulo: i.titulo, tipo: i.tipo })),
+      responsables: esquema.roles ? respDe(e.docente.id) : null,
       periodo: {
         programados: mp.total, reportados: mp.reportados, aprobados: mp.aprobados,
         pendientes: delPeriodo.filter(requiereAccion).length, vencidos: mp.vencidos, observados: mp.observados, por_revisar: mp.enviados_pendientes_revision,
@@ -244,6 +283,9 @@ export async function consultarSeguimiento(db, query = {}) {
     programados_semana_actual: programadosSemanaActual,
     semana_actual: semActual.estado === "en_curso" ? semActual.numero : null,
   };
+
+  // 3b) avance acumulado del semestre hasta la semana de corte (R4): misma población que las tarjetas; el mes no cambia el corte.
+  const avance = avanceAcumulado(itemsPoblacion, { calendario, hoy, semana: f.semana });
 
   // 4) gráficos
   const stats = buildMatrixStats(itemsPoblacion, { hoy, calendario });
@@ -298,13 +340,48 @@ export async function consultarSeguimiento(db, query = {}) {
     tipos_iniciativa: TIPOS_INICIATIVA,
     docentes: entradas.map((e) => ({ id: e.docente.id, nombre: e.docente.nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre)),
     estados: ESTADOS_FILTRO,
+    ...(() => {
+      if (!esquema.roles) return { analistas: [], gestores: [] };
+      const uniq = (tipo) => {
+        const m = new Map();
+        for (const e of entradas) { const r = respDe(e.docente.id)[tipo]; if (r) m.set(r.id, { id: r.id, nombre: r.nombre }); }
+        return [...m.values()].sort((a, b) => a.nombre.localeCompare(b.nombre));
+      };
+      return { analistas: uniq("analista"), gestores: uniq("gestor") };
+    })(),
   };
+
+  // 4b) resumen por responsable (R5): cada docente tiene a lo sumo UN analista (y un gestor) vigente por semestre, así que cada entregable
+  // cuenta en una sola fila por tipo. La fila «Sin analista» completa la población: la suma de las filas = la población filtrada.
+  const resumenPor = (tipo) => {
+    if (!esquema.roles) return null;
+    const grupos = new Map();
+    for (const e of poblacion) {
+      const r = respDe(e.docente.id)[tipo];
+      const clave = r ? r.id : 0;
+      if (!grupos.has(clave)) grupos.set(clave, { responsable: r ? { id: r.id, nombre: r.nombre, estado: r.estado } : null, entradas: [] });
+      grupos.get(clave).entradas.push(e);
+    }
+    return [...grupos.values()].map(({ responsable, entradas: es }) => {
+      const items = es.flatMap((x) => x.items);
+      const m = metricas(items, hoy);
+      const ids = new Set(es.flatMap((x) => (iniciativasPorDocente.get(x.docente.id) ?? []).map((i) => i.id)));
+      return {
+        responsable, docentes: es.length, iniciativas: ids.size, programados: m.total,
+        pendientes: items.filter((i) => i.clasificacion.requiere_accion_docente && !i.clasificacion.vencido).length,
+        vencidos: m.vencidos, en_revision: m.enviados_pendientes_revision, aprobados: m.aprobados, observados: m.observados,
+        avance_real_pct: m.pct_aprobado, avance_esperado_pct: m.pct_esperado, brecha_pp: m.brecha_pct,
+      };
+    }).sort((a, b) => (a.responsable == null) - (b.responsable == null) || (a.responsable?.nombre ?? "").localeCompare(b.responsable?.nombre ?? ""));
+  };
+  const porResponsable = { analista: resumenPor("analista"), gestor: resumenPor("gestor") };
 
   const alcance = await construirAlcance(db, semestre, { hoy, vacio: poblacion.length === 0 });
   const avisos = [];
   if (ctx.docentesSinGrupo > 0) avisos.push(`${ctx.docentesSinGrupo} docente(s) activos sin grupo de matriz no pertenecen a ningún semestre y no se incluyen.`);
   if (f.iniciativaId != null || f.tipoIniciativa) avisos.push("El filtro de iniciativa solo incluye entregables con una relación demostrable (reporte guardado en la iniciativa o excepción del docente); los aún no reportados no tienen iniciativa asociada.");
   if (!calendario) avisos.push("El semestre no tiene calendario configurado: no se pueden ubicar semanas ni fechas límite.");
+  if (!alcance_global(alcanceUsuario)) avisos.push("Ves únicamente a los docentes que tienes asignados en este semestre.");
 
   return {
     semestre: { codigo: semestre.codigo, activo: semestre.activo, calendario },
@@ -314,7 +391,10 @@ export async function consultarSeguimiento(db, query = {}) {
     periodo,
     definiciones: DEFINICIONES,
     tarjetas,
-    graficos: { evolucion_semanal: evolucion, por_grupo: porGrupo, estado_entregables: estadoEntregables },
+    avance_acumulado: avance,
+    por_responsable: porResponsable,
+    alcance_usuario: alcanceUsuario.global ? "global" : "asignados",
+    graficos: { evolucion_semanal: evolucion, evolucion_acumulada: evolucionAcumulada(itemsPoblacion, { calendario, hoy }), por_grupo: porGrupo, estado_entregables: estadoEntregables },
     docentes: tabla,
     opciones,
     docentes_sin_grupo: ctx.docentesSinGrupo,
@@ -326,7 +406,7 @@ export async function consultarSeguimiento(db, query = {}) {
 const ORDEN_ESTADOS = ["vencido", "observado", "borrador", "no_iniciado", "enviado", "aprobado"];
 
 /** GET /admin/seguimiento/docentes/:id — detalle de un docente: general, semana, semestre, iniciativas reales y entregables. */
-export async function consultarSeguimientoDocente(db, docenteId, query = {}) {
+export async function consultarSeguimientoDocente(db, docenteId, query = {}, { permisos = [] } = {}) {
   const id = entero(docenteId, "id");
   if (id == null) throw new ErrorNegocio(400, "DOCENTE_INVALIDO", "id de docente inválido");
   const hoy = hoyBogota();
@@ -334,8 +414,9 @@ export async function consultarSeguimientoDocente(db, docenteId, query = {}) {
   const semestre = await resolverSemestre(db, leerSemestreParam(query));
   const calendario = semestre.calendario;
   const periodo = resolverPeriodo(f, calendario, hoy);
+  const esquema = await estadoEsquema(db);
   const usuario = (await db.query(
-    `SELECT u.id, u.nombre, u.apellido, u.correo, u.rol, u.estado, u.regional, u.programa_id, p.nombre AS programa, e.nombre AS escuela, u.grupo_matriz_id, g.nombre AS grupo_nombre, g.semestre AS grupo_semestre, COALESCE(u.tipo_docente,'ANTIGUO') AS tipo_docente
+    `SELECT ${esquema.documento ? "u.tipo_documento, u.numero_documento," : ""} u.id, u.nombre, u.apellido, u.correo, u.rol, u.estado, u.regional, u.programa_id, p.nombre AS programa, e.nombre AS escuela, u.grupo_matriz_id, g.nombre AS grupo_nombre, g.semestre AS grupo_semestre, COALESCE(u.tipo_docente,'ANTIGUO') AS tipo_docente
      FROM usuarios u LEFT JOIN programas p ON p.id = u.programa_id LEFT JOIN escuelas e ON e.id = p.escuela_id LEFT JOIN grupos_matriz g ON g.id = u.grupo_matriz_id
      WHERE u.id = $1 AND u.rol = 'docente'`, [id]
   )).rows[0];
@@ -389,6 +470,9 @@ export async function consultarSeguimientoDocente(db, docenteId, query = {}) {
       id: usuario.id, nombre: [usuario.nombre, usuario.apellido].filter(Boolean).join(" "), correo: usuario.correo, estado_usuario: usuario.estado, programa: usuario.programa || null,
       escuela: usuario.escuela || null, regional: usuario.regional || null, grupo_id: usuario.grupo_matriz_id, grupo_nombre: usuario.grupo_nombre || null,
       tipo_docente: usuario.tipo_docente === "NUEVO" ? "NUEVO" : "ANTIGUO", grupo_semestre: usuario.grupo_semestre || null,
+      // R6: identificación según el permiso de quien consulta (completa, enmascarada o ausente). Nunca para pasantes ni docentes.
+      documento: esquema.documento ? documentoSegunPermiso(permisos, usuario.tipo_documento, usuario.numero_documento) : null,
+      responsables: esquema.roles && semestre.codigo ? ((await mapaResponsables(db, semestre.codigo)).get(id) ?? { analista: null, gestor: null, pasante: null }) : null,
     },
     semestre: { codigo: semestre.codigo, activo: semestre.activo, calendario },
     hoy, periodo,
@@ -397,6 +481,7 @@ export async function consultarSeguimientoDocente(db, docenteId, query = {}) {
       ? (usuario.grupo_matriz_id == null ? "El docente no tiene grupo de matriz asignado." : usuario.grupo_semestre !== semestre.codigo ? `Su grupo pertenece al semestre ${usuario.grupo_semestre}, no al ${semestre.codigo}.` : "Su grupo no tiene entregables en la matriz.")
       : null,
     general: { ...resumenMetricas(ms), exigibles: ms.exigibles },
+    avance_acumulado: avanceAcumulado(items, { calendario, hoy, semana: f.semana }),
     periodo_detalle: {
       programados: mp.total, reportados: mp.reportados, aprobados: mp.aprobados, pendientes: delPeriodo.filter(requiereAccion).length,
       vencidos: mp.vencidos, observados: mp.observados, por_revisar: mp.enviados_pendientes_revision,

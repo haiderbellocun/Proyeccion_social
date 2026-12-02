@@ -2,6 +2,7 @@
 // La versión anterior (Tinta) se conserva en ReportReviewTinta.tsx. Endpoints y reglas sin cambios:
 //   GET /admin/reportes-revision (filtros en el servidor), PUT /admin/reportes-revision/:id (aprobar / observar / sin acceso),
 //   GET /admin/reportes-revision/:id/historial, GET /admin/catalogos, /admin/semestres, /admin/metricas, POST /admin/notificaciones.
+import { puede, readCurrentUser } from "../config/auth";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { type EvidenciaEnlace } from "../components/EnlaceEvidencia";
@@ -104,9 +105,11 @@ export default function ReportReview() {
     const mia = ++solicitudMetricas.current;
     try {
       let datos: AdminMetricas;
-      if (selectedSemester === "Todos") {
+      // Perfiles sin vista global (gestor, analista): los conteos salen de su propia bandeja, que el servidor ya limita a sus docentes.
+      if (selectedSemester === "Todos" || !puede(readCurrentUser(), "panel.global")) {
+        const sem = selectedSemester === "Todos" ? "" : `&semestre=${encodeURIComponent(selectedSemester)}`;
         const total = async (estado: string) => {
-          const res = await fetch(`${API_BASE_URL}/admin/reportes-revision?estado=${estado}&page=1&limit=1`);
+          const res = await fetch(`${API_BASE_URL}/admin/reportes-revision?estado=${estado}&page=1&limit=1${sem}`);
           if (!res.ok) throw new Error("Error al cargar los conteos");
           return Number((await res.json()).pagination?.total ?? 0);
         };
@@ -525,7 +528,12 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
       ]} />
       <HistorialB2 ruta={`/admin/reportes-revision/${r.id}/historial`} clave={`${r.id}-${r.status}-${r.numEnvios}`} />
 
-      {r.status === "pending" ? (
+      {r.status === "pending" && !puede(readCurrentUser(), "revision.decidir") ? (
+        <div className="b2-decision">
+          <p className="b2-decision-t">Solo consulta</p>
+          <p className="b2-decision-n">Tu perfil puede ver este entregable y su historial, pero la decisión (aprobar u observar) corresponde a quien tenga esa atribución.</p>
+        </div>
+      ) : r.status === "pending" ? (
         <div className="b2-decision">
           {modo === null && (
             <>

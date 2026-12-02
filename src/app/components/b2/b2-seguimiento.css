@@ -55,10 +55,17 @@
 }
 
 /* tarjetas: rejilla (10 indicadores) en lugar de una tira con desplazamiento horizontal */
-.b2-seg-cards .b2-inds { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); overflow: hidden; }
-.b2-seg-cards .b2-inds > div { min-width: 0; border: 0; padding: 9px 14px; background: var(--c-surface); box-shadow: -1px 0 0 var(--c-line), 0 -1px 0 var(--c-line); }
-.b2-seg-cards .b2-inds dt { white-space: normal; line-height: 1.25; }
-.b2-seg-cards .b2-inds dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; white-space: normal; }
-.b2-seg-cards .b2-inds dd small { margin-left: 0; line-height: 1.3; }
-@media (max-width: 1180px) { .b2-seg-cards .b2-inds { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 720px) { .b2-seg-cards .b2-inds { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.b2-seg-cards .b2-inds, .b2-seg-cards-acum .b2-inds { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); overflow: hidden; }
+.b2-seg-cards .b2-inds > div, .b2-seg-cards-acum .b2-inds > div { min-width: 0; border: 0; padding: 9px 14px; background: var(--c-surface); box-shadow: -1px 0 0 var(--c-line), 0 -1px 0 var(--c-line); }
+.b2-seg-cards .b2-inds dt, .b2-seg-cards-acum .b2-inds dt { white-space: normal; line-height: 1.25; }
+.b2-seg-cards .b2-inds dd, .b2-seg-cards-acum .b2-inds dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; white-space: normal; }
+.b2-seg-cards .b2-inds dd small, .b2-seg-cards-acum .b2-inds dd small { margin-left: 0; line-height: 1.3; }
+@media (max-width: 1180px) { .b2-seg-cards .b2-inds, .b2-seg-cards-acum .b2-inds { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 720px) { .b2-seg-cards .b2-inds, .b2-seg-cards-acum .b2-inds { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* R4: el bloque acumulado usa su propia clase (mismo estilo) para no mezclarse con las tarjetas del periodo. */
+.b2-seg-cards-acum .b2-inds { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 720px) { .b2-seg-cards-acum .b2-inds { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* R5 · resumen por analista: la fila elegida como filtro se marca con el fondo de selección del sistema. */
+.b2-seg-resp tr[data-sel] > * { background: var(--c-select); }
+.b2-seg-resp th[scope="row"] { white-space: nowrap; }

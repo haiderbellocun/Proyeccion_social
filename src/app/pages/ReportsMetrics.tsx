@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { etiquetaSemestre, guardarSemestreConsulta, leerSemestreConsulta, type SemestreDetalle } from "../lib/semestreConsulta";
 import { useNavigate } from "react-router";
 import { API_BASE, apiFetch as fetch } from "../config/api";
 import { useCurrentUser } from "../hooks/useCurrentUser";
@@ -97,7 +98,8 @@ export default function ReportsMetrics() {
   const [data, setData] = useState<MetricasPayload | null>(null);
   const [semActivo, setSemActivo] = useState("");
   const [semestres, setSemestres] = useState<string[]>([]);
-  const [semParam, setSemParam] = useState(""); // "" = el semestre activo (valor por omisión del backend)
+  const [semParam, setSemParam] = useState(() => leerSemestreConsulta()); // "" = el semestre activo (valor por omisión del backend)
+  const [semDetalle, setSemDetalle] = useState<Map<string, SemestreDetalle>>(new Map());
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [recarga, setRecarga] = useState(0);
@@ -118,7 +120,11 @@ export default function ReportsMetrics() {
         const j = await sm.json();
         if (!vivo) return;
         setSemActivo(String(j.activo?.codigo ?? ""));
-        setSemestres(Array.isArray(j.semestres) ? j.semestres.map(String) : []);
+        const lista: string[] = Array.isArray(j.semestres) ? j.semestres.map(String) : [];
+        setSemestres(lista);
+        setSemDetalle(new Map(((j.detalle ?? []) as SemestreDetalle[]).map((x) => [x.codigo, x])));
+        // Un semestre recordado que ya no existe se descarta (se vuelve al activo).
+        setSemParam((prev) => (prev && !lista.includes(prev) ? "" : prev));
       } catch { /* sin lista: el selector solo muestra el semestre consultado */ }
     })();
     return () => { vivo = false; };
@@ -319,8 +325,8 @@ export default function ReportsMetrics() {
       subtitulo={<><span className="b2-ana-met-fecha">{fechaTitulo}</span>{session?.correo ? ` · ${session.correo}` : ""}</>}
       acciones={
         <>
-          <Filtro value={semMostrado} onChange={setSemParam} etiqueta="Filtrar por semestre" ancho={190}>
-            {opcionesSem.map((sm) => <option key={sm} value={sm}>{sm}{sm === semActivo ? " (activo)" : ""}</option>)}
+          <Filtro value={semMostrado} onChange={(v) => { guardarSemestreConsulta(v); setSemParam(v); }} etiqueta="Filtrar por semestre" ancho={190}>
+            {opcionesSem.map((sm) => <option key={sm} value={sm}>{semDetalle.get(sm) ? etiquetaSemestre(semDetalle.get(sm), sm) : `${sm}${sm === semActivo ? " · activo" : ""}`}</option>)}
           </Filtro>
           <button type="button" className="b2-btn" onClick={alActualizar} disabled={cargando}><IRefrescar width={15} height={15} />Actualizar</button>
         </>

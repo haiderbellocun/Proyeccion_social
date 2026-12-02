@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
 import { API_BASE, apiFetch as fetch } from "../../config/api";
-import { clearSession, isDemoSession } from "../../config/auth";
+import { clearSession, etiquetaRol, inicioDe, isDemoSession, isDevSession, puede } from "../../config/auth";
 import { useCurrentSemester, useCurrentUser } from "../../hooks/useCurrentUser";
 import { notify } from "../../lib/notify";
 import { NotificationPanel } from "../NotificationPanel";
 import { UserAvatar } from "../UserAvatar";
 import { etiquetaSemana } from "../../data/matrizConstants";
 import { B2Provider, useB2 } from "./B2Context";
-import { lateralPara, lateralParaDocente, MODULOS_ADMIN, MODULOS_DOCENTE, type ItemLateral } from "./b2-nav";
+import { lateralParaDocente, lateralParaPermisos, modulosAdminPara, MODULOS_DOCENTE, type ItemLateral, type Modulo } from "./b2-nav";
 import { IAyuda, IBell, IBuscar, ICalendario, ICerrar, IChevD, IExpandirTodo, IExterno, IRefrescar } from "./icons";
 import { Kbd, Menu, Popover, Tip } from "./ui";
 import "@fontsource-variable/nunito-sans";
@@ -26,9 +26,16 @@ const ABIERTO_KEY = "proysocial:b2-sidebar-open";
 const MES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"];
 
 const CONFIG = {
-  admin: { home: "/admin", modulos: MODULOS_ADMIN, notificaciones: "/admin/notificaciones", placeholder: "Buscar docente o entregable", ayudaBuscar: "Buscar en el panel" },
+  admin: { home: "/admin", modulos: [] as Modulo[], notificaciones: "/admin/notificaciones", placeholder: "Buscar docente o entregable", ayudaBuscar: "Buscar en el panel" },
   docente: { home: "/docente", modulos: MODULOS_DOCENTE, notificaciones: "", placeholder: "Buscar entregable o iniciativa", ayudaBuscar: "Buscar en tu panel" },
-} as const;
+};
+
+/** Configuración del shell para el usuario actual: en el portal administrativo los módulos y el inicio dependen de sus permisos (R3). */
+function useConfig(rol: RolShell) {
+  const user = useCurrentUser();
+  if (rol === "docente") return CONFIG.docente;
+  return { ...CONFIG.admin, home: inicioDe(user), modulos: modulosAdminPara(user?.permisos ?? []) };
+}
 
 const corta = (iso: string) => {
   const m = iso.slice(0, 10).split("-").map(Number);
@@ -66,10 +73,10 @@ function usePerfilDocente(userId: number | undefined, rol: RolShell) {
   return perfil;
 }
 
-function useNotificaciones(userId: number | undefined, rol: RolShell, userRol: string | undefined) {
+function useNotificaciones(userId: number | undefined, rol: RolShell, userRol: string | undefined, habilitadas = true) {
   const [count, setCount] = useState(0);
   useEffect(() => {
-    if (!userId || userRol !== rol) { setCount(0); return; }
+    if (!userId || !habilitadas || (rol === "docente" ? userRol !== "docente" : userRol === "docente")) { setCount(0); return; }
     let cancelado = false;
     (async () => {
       try {
@@ -83,22 +90,24 @@ function useNotificaciones(userId: number | undefined, rol: RolShell, userRol: s
       }
     })();
     return () => { cancelado = true; };
-  }, [userId, rol, userRol]);
+  }, [userId, rol, userRol, habilitadas]);
   return [count, setCount] as const;
 }
 
 function Cabecera({ rol, buscar }: { rol: RolShell; buscar: React.RefObject<HTMLInputElement> }) {
-  const cfg = CONFIG[rol];
+  const cfg = useConfig(rol);
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const user = useCurrentUser();
   const { busqueda, setBusqueda } = useB2();
-  const [notifs, setNotifs] = useNotificaciones(user?.id, rol, user?.rol);
+  // Las notificaciones administrativas son del administrador técnico; los demás perfiles no las reciben todavía (decisión pendiente).
+  const conNotificaciones = rol === "docente" || puede(user, "notificaciones.admin");
+  const [notifs, setNotifs] = useNotificaciones(user?.id, rol, user?.rol, conNotificaciones);
   const [notifAbierta, setNotifAbierta] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
   const enPanel = pathname === cfg.home || pathname === `${cfg.home}/`;
   const nombre = [user?.nombre, user?.apellido].filter(Boolean).join(" ") || user?.correo || (rol === "admin" ? "Administrador" : "Docente");
-  const rolLabel = rol === "admin" ? "Administrador" : "Docente";
+  const rolLabel = etiquetaRol(user?.rol) || (rol === "admin" ? "Administrador" : "Docente");
 
   useEffect(() => {
     if (!notifAbierta) return;
@@ -144,7 +153,7 @@ function Cabecera({ rol, buscar }: { rol: RolShell; buscar: React.RefObject<HTML
           ) : <Kbd>/</Kbd>}
         </label>
       )}
-      <div className="b2-pop-raiz" ref={notifRef}>
+      {conNotificaciones && <div className="b2-pop-raiz" ref={notifRef}>
         <Tip label="Notificaciones" side="bottom">
           <button type="button" className="b2-hd-btn" onClick={() => setNotifAbierta((v) => !v)} aria-expanded={notifAbierta}
             aria-label={notifs > 0 ? `Notificaciones: ${notifs} sin leer` : "Notificaciones"}>
@@ -152,10 +161,10 @@ function Cabecera({ rol, buscar }: { rol: RolShell; buscar: React.RefObject<HTML
             {notifs > 0 && <span className="b2-hd-count">{notifs > 99 ? "99+" : notifs}</span>}
           </button>
         </Tip>
-        {notifAbierta && user?.id != null && user.rol === rol && (
+        {notifAbierta && user?.id != null && (
           <NotificationPanel rol={rol} userId={user.id} onClose={() => setNotifAbierta(false)} onUnreadCountChange={setNotifs} />
         )}
-      </div>
+      </div>}
       <Popover align="right" label="Ayuda"
         trigger={({ props }) => (
           <Tip label="Ayuda" side="bottom"><button type="button" className="b2-hd-btn" aria-label="Ayuda" {...props}><IAyuda width={18} height={18} /></button></Tip>
@@ -184,9 +193,11 @@ function Cabecera({ rol, buscar }: { rol: RolShell; buscar: React.RefObject<HTML
           { label: `${nombre} · ${rolLabel}`, disabled: true, onSelect: () => {} },
           { label: user?.correo || "", disabled: true, onSelect: () => {} },
           "sep",
-          rol === "admin"
-            ? { label: "Administrar usuarios", onSelect: () => navigate("/admin/sistema?tab=usuarios") }
-            : { label: "Mi perfil", onSelect: () => navigate("/docente/perfil") },
+          ...(rol === "docente"
+            ? [{ label: "Mi perfil", onSelect: () => navigate("/docente/perfil") }]
+            : puede(user, "usuarios.gestionar") ? [{ label: "Administrar usuarios", onSelect: () => navigate("/admin/sistema?tab=usuarios") }] : []),
+          // Atajo de pruebas: solo en compilaciones de desarrollo y con sesión abierta desde el acceso local de perfiles sintéticos.
+          ...(import.meta.env.DEV && isDevSession() ? [{ label: "Cambiar de perfil de prueba", onSelect: () => void cerrarSesion() }] : []),
           { label: "Cerrar sesión", danger: true, onSelect: () => void cerrarSesion() },
         ]} />
     </header>
@@ -195,6 +206,7 @@ function Cabecera({ rol, buscar }: { rol: RolShell; buscar: React.RefObject<HTML
 
 function Contexto({ rol, perfil }: { rol: RolShell; perfil: PerfilCtx | null }) {
   const semestre = useCurrentSemester();
+  const user = useCurrentUser();
   const { semana, puedeRecargar, recargar } = useB2();
   const enCurso = semana?.estado === "en_curso" && semana.numero != null;
   const numero = enCurso ? semana!.numero! : semestre ? semanaLocal(semestre.fecha_inicio, semestre.numero_semanas) : null;
@@ -217,7 +229,7 @@ function Contexto({ rol, perfil }: { rol: RolShell; perfil: PerfilCtx | null }) 
       )}
       <span className="b2-ctx-sep" />
       {rol === "admin" ? (
-        <span className="b2-ctx-i b2-ctx-prog">Coordinación</span>
+        <span className="b2-ctx-i b2-ctx-prog">{etiquetaRol(user?.rol) || "Coordinación"}{user && !puede(user, "panel.global") ? " · tus docentes asignados" : ""}</span>
       ) : (
         <>
           {perfil?.programa && <span className="b2-ctx-i b2-ctx-prog">{perfil.programa}</span>}
@@ -235,7 +247,8 @@ function Contexto({ rol, perfil }: { rol: RolShell; perfil: PerfilCtx | null }) 
 
 function Lateral({ rol, abierta, onToggle, drive }: { rol: RolShell; abierta: boolean; onToggle: () => void; drive: string | null }) {
   const { pathname, search } = useLocation();
-  const grupos: ItemLateral[][] = rol === "admin" ? lateralPara(pathname) : lateralParaDocente(pathname, drive);
+  const user = useCurrentUser();
+  const grupos: ItemLateral[][] = rol === "admin" ? lateralParaPermisos(pathname, user?.permisos ?? []) : lateralParaDocente(pathname, drive);
   return (
     <nav className="b2-side" data-open={abierta} aria-label="Accesos del módulo">
       {grupos.map((g, gi) => (
@@ -272,9 +285,10 @@ function Lateral({ rol, abierta, onToggle, drive }: { rol: RolShell; abierta: bo
 
 function BarraInferior({ rol }: { rol: RolShell }) {
   const { pathname } = useLocation();
+  const cfg = useConfig(rol);
   return (
     <nav className="b2-bnav" aria-label="Módulos">
-      {CONFIG[rol].modulos.map((m) => {
+      {cfg.modulos.map((m) => {
         const activo = m.activo(pathname);
         return (
           <Link key={m.id} to={m.to} data-active={activo || undefined} aria-current={activo ? "page" : undefined}>

@@ -1,6 +1,7 @@
 // Matriz de seguimiento del docente — diseño B2.
 // La versión anterior (Tinta) se conserva en MatrizSeguimientoTinta.tsx. Los endpoints, las validaciones y las reglas de envío,
 // reenvío y retiro son exactamente los de antes: el frontend solo presenta los datos que entrega el backend.
+import { type PeriodoDocente } from "../lib/periodoDocente";
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { FileText, Loader2 } from "lucide-react";
@@ -90,6 +91,7 @@ export default function MatrizSeguimiento() {
   const [resumen, setResumen] = useState<IndicadoresSeguimiento | null>(null);
   const [semana, setSemana] = useState<SemanaActual | null>(null);
   const [hoy, setHoy] = useState<string | null>(null);
+  const [periodo, setPeriodo] = useState<PeriodoDocente | null>(null);
   const [perfil, setPerfil] = useState<PerfilDocente | null>(null);
   const [porMes, setPorMes] = useState<PorMesRow[] | null>(null);
   const [loadingMatrix, setLoadingMatrix] = useState(true);
@@ -126,6 +128,7 @@ export default function MatrizSeguimiento() {
       setResumen(data.resumen ?? null);
       setSemana(data.semana_actual ?? null);
       setHoy(typeof data.hoy === "string" ? data.hoy : null);
+      setPeriodo(data.periodo ?? null);
       if (resStats.ok) {
         const st = await resStats.json();
         setPorMes(Array.isArray(st.por_mes) ? st.por_mes : null);
@@ -376,7 +379,7 @@ export default function MatrizSeguimiento() {
   return (
     <MatrizB2
       rol="docente"
-      titulo="Matriz de seguimiento"
+      titulo={periodo?.semestre ? `Matriz de seguimiento · ${periodo.semestre}` : "Matriz de seguimiento"}
       items={entregables as ItemMatrizB2[]}
       semana={semana}
       hoy={hoy}
@@ -385,7 +388,7 @@ export default function MatrizSeguimiento() {
       cargando={loadingMatrix}
       error={loadError}
       onReintentar={() => setRecarga((n) => n + 1)}
-      textoVacio="Todavía no tienes entregables asignados. Cuando coordinación te asigne una matriz, aparecerá aquí."
+      textoVacio={periodo?.coincide === false && periodo.motivo ? periodo.motivo : "Todavía no tienes entregables asignados para el semestre vigente. Cuando coordinación te asigne una matriz, aparecerá aquí."}
       seleccionInicial={notificationTemplateId}
       acciones={
         <>

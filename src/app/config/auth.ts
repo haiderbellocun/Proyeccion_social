@@ -1,4 +1,9 @@
-export type UserRole = "docente" | "admin";
+/** Seis perfiles (observaciones del piloto). «admin» es el administrador técnico del sistema; coordinación es un perfil distinto. */
+export type UserRole = "admin" | "coordinacion" | "gestor" | "analista" | "pasante" | "docente";
+export const ROLES: UserRole[] = ["admin", "coordinacion", "gestor", "analista", "pasante", "docente"];
+const ETIQUETAS: Record<UserRole, string> = {
+  admin: "Administrador técnico", coordinacion: "Coordinación", gestor: "Gestor", analista: "Analista", pasante: "Pasante", docente: "Docente",
+};
 
 export interface CurrentUser {
   id: number;
@@ -7,6 +12,17 @@ export interface CurrentUser {
   correo: string;
   rol: UserRole;
   foto_url: string | null;
+  /** Permisos efectivos que entrega /auth/me. Solo deciden qué se MUESTRA: el servidor los vuelve a aplicar en cada petición. */
+  permisos: string[];
+}
+
+export const esAdministrativo = (rol: UserRole | undefined | null) => rol != null && rol !== "docente";
+export const etiquetaRol = (rol: UserRole | undefined | null) => (rol ? ETIQUETAS[rol] : "");
+export const puede = (user: Pick<CurrentUser, "permisos"> | null | undefined, permiso: string) => Boolean(user?.permisos?.includes(permiso));
+/** Pantalla de inicio de cada perfil: el Panel global para quien lo tiene; Seguimiento (con su alcance) para los demás perfiles administrativos. */
+export function inicioDe(user: Pick<CurrentUser, "rol" | "permisos"> | null | undefined): string {
+  if (!user || !esAdministrativo(user.rol)) return "/docente";
+  return puede(user, "panel.global") ? "/admin" : "/admin/avance";
 }
 
 export interface CurrentSemester {
@@ -26,6 +42,7 @@ const USER_KEY = "proysocial:user";
 const SEMESTER_KEY = "proysocial:semester";
 const DEMO_KEY = "proysocial:demo";
 const DEMO_PASE_KEY = "proysocial:demo-pase";
+const DEV_KEY = "proysocial:dev-local";
 
 export function getSessionToken() {
   return window.localStorage.getItem(TOKEN_KEY);
@@ -39,6 +56,19 @@ export function isDemoSession() {
 export function setDemoSession(on: boolean) {
   if (on) window.localStorage.setItem(DEMO_KEY, "1");
   else window.localStorage.removeItem(DEMO_KEY);
+}
+
+/** Marca de interfaz: la sesión se abrió con el acceso de desarrollo LOCAL (perfiles sintéticos). Solo habilita el atajo «Cambiar de perfil
+ *  de prueba» en compilaciones de desarrollo; el servidor no le da ningún significado. */
+export function isDevSession() {
+  try { return window.localStorage.getItem(DEV_KEY) === "1"; } catch { return false; }
+}
+
+export function setDevSession(on: boolean) {
+  try {
+    if (on) window.localStorage.setItem(DEV_KEY, "1");
+    else window.localStorage.removeItem(DEV_KEY);
+  } catch { /* sin almacenamiento: no hay atajo */ }
 }
 
 /** Pase temporal (válido en el servidor unos minutos) para elegir otro usuario sin volver a escribir la clave. Solo dura la pestaña. */
@@ -62,8 +92,9 @@ export function readCurrentUser(): CurrentUser | null {
       nombre: String(candidate.nombre || ""),
       apellido: String(candidate.apellido || ""),
       correo: String(candidate.correo || ""),
-      rol: candidate.rol === "admin" ? "admin" : "docente",
+      rol: ROLES.includes(candidate.rol) ? (candidate.rol as UserRole) : "docente",
       foto_url: candidate.foto_url ? String(candidate.foto_url) : null,
+      permisos: Array.isArray(candidate.permisos) ? candidate.permisos.map(String) : [],
     };
   } catch {
     return null;
@@ -119,6 +150,7 @@ export function clearSession() {
   window.localStorage.removeItem(TOKEN_KEY);
   window.localStorage.removeItem(USER_KEY);
   window.localStorage.removeItem(SEMESTER_KEY);
+  window.localStorage.removeItem(DEV_KEY);
   window.google?.accounts.id.disableAutoSelect();
 }
 
