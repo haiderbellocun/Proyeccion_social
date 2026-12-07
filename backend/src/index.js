@@ -12,7 +12,7 @@ import importacionesRouter from "./routes/importaciones.js";
 import devAuthRouter from "./routes/devAuth.js";
 import demoAuthRouter from "./routes/demoAuth.js";
 import { baseDevPermitida, devLoginStatus } from "./config/devLogin.js";
-import { demoAbierto, demoPublico, demoStatus } from "./config/demo.js";
+import { DEMO_DB, demoAbierto, demoPruebas, demoPublico, demoStatus, resumenIp } from "./config/demo.js";
 import { requireAuth, requireRole } from "./middleware/auth.js";
 import { ROLES_ADMINISTRATIVOS, guardiaAdmin } from "./services/permisos.js";
 import responsablesRouter from "./routes/responsables.js";
@@ -57,6 +57,20 @@ app.use(express.json({ limit: "1mb" }));
 app.use((req, res, next) => {
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
     res.once("finish", requestEmailProcessing);
+    // Pruebas públicas: cada escritura queda en Cloud Logging (JSON estructurado): perfil, método, ruta SIN parámetros de consulta y resultado.
+    // Nunca el cuerpo de la petición. La IP se registra como resumen (HMAC truncado), no en claro.
+    res.once("finish", () => {
+      if (!req.demo || !demoPruebas()) return;
+      console.log(JSON.stringify({
+        evento: "pruebas_publicas_escritura",
+        usuario_id: req.user?.id ?? req.demoSujeto ?? null,
+        rol: req.user?.rol ?? null,
+        metodo: req.method,
+        ruta: String(req.originalUrl || "").split("?")[0].slice(0, 300),
+        estado: res.statusCode,
+        origen: resumenIp(req),
+      }));
+    });
   }
   next();
 });
@@ -112,9 +126,28 @@ if (devLoginStatus().enabled) {
 const demo = demoStatus();
 if (demo.enabled) {
   app.use("/auth/demo", demoAuthRouter);
-  console.warn(demoAbierto() ? "Modo demostración ABIERTO (sin clave, con escritura, usuarios sintéticos)." : demoPublico() ? "Modo demostración PÚBLICO (sin clave, SOLO LECTURA, usuarios sintéticos)." : "Modo demostración ACTIVO (solo lectura, con clave, usuarios sintéticos).");
+  console.warn(demoPruebas() ? "Modo demostración en PRUEBAS PÚBLICAS (nueve perfiles, sin clave, escritura según el rol)." : demoAbierto() ? "Modo demostración ABIERTO (sin clave, con escritura, usuarios sintéticos)." : demoPublico() ? "Modo demostración PÚBLICO (sin clave, SOLO LECTURA, usuarios sintéticos)." : "Modo demostración ACTIVO (solo lectura, con clave, usuarios sintéticos).");
 } else if (String(process.env.DEMO_ENABLED || "").toLowerCase() === "true") {
   console.error("DEMO_ENABLED=true pero el modo demostración NO se activó:", demo.razones.join("; "));
+}
+// PRUEBAS PÚBLICAS (nueve perfiles, sin clave, escritura según el rol): con configuración inválida o una base distinta de proysocial_piloto el
+// servidor NO arranca. En Cloud Run la revisión nueva falla su comprobación de inicio y el tráfico sigue en la revisión anterior.
+if (demoPruebas()) {
+  if (!demo.enabled) {
+    console.error("DEMO_PRUEBAS_PUBLICAS=true con configuración no válida; el servidor no arranca:", demo.razones.join("; "));
+    process.exit(1);
+  }
+  try {
+    const d = (await pool.query("SELECT current_database() AS d")).rows[0].d;
+    if (d !== DEMO_DB) {
+      console.error(`DEMO_PRUEBAS_PUBLICAS=true pero la base conectada es «${d}», no ${DEMO_DB}; el servidor no arranca.`);
+      process.exit(1);
+    }
+  } catch (error) {
+    console.error("DEMO_PRUEBAS_PUBLICAS=true y no se pudo verificar la base; el servidor no arranca.", error?.message);
+    process.exit(1);
+  }
+  console.warn("PRUEBAS PÚBLICAS activas (nueve perfiles sintéticos, sin clave, escritura según el rol, base proysocial_piloto).");
 }
 // Las rutas de la SPA (/docente/..., /admin/...) comparten prefijo con la API. Una NAVEGACIÓN del navegador (Accept: text/html: recargar la
 // página, abrir un enlace de notificación o un marcador) debe recibir la aplicación y no el 401 JSON de la API. Las llamadas fetch de la SPA

@@ -5,7 +5,8 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import { pool } from "../db.js";
 import { SESSION_ISSUER, createDemoSessionToken, getJwtSecret, publicUser } from "../middleware/auth.js";
-import { DEMO_DB, DEMO_EMAILS, claveCorrecta, crearLimitador, demoAbierto, demoDisponible, demoMotivo, demoPublico, demoStatus, ipCliente } from "../config/demo.js";
+import { AVISO_PRUEBAS, DEMO_DB, claveCorrecta, crearLimitador, demoAbierto, demoDisponible, demoEmails, demoMotivo, demoPruebas, demoPublico, demoStatus, ipCliente } from "../config/demo.js";
+import { ETIQUETA_ROL } from "../services/permisos.js";
 
 const router = express.Router();
 const PASE_AUDIENCE = "proysocial-demo-pase";
@@ -19,8 +20,10 @@ const GLOBAL = "*";
 const rutasPorIp = crearLimitador({ max: 600, ventanaMs: 15 * 60 * 1000 });
 const sesionesPorIp = crearLimitador({ max: 120, ventanaMs: 15 * 60 * 1000 });
 const sesionesGlobal = crearLimitador({ max: 3000, ventanaMs: 15 * 60 * 1000 });
-/** Sin clave: DEMO_OPEN (escribe) o DEMO_PUBLIC_READONLY (solo lectura). En ambos casos no hay pase que validar. */
-const sinClave = () => demoAbierto() || demoPublico();
+/** Sin clave: DEMO_OPEN (escribe), DEMO_PUBLIC_READONLY (solo lectura) o DEMO_PRUEBAS_PUBLICAS (escribe según el rol). Sin pase que validar. */
+const sinClave = () => demoAbierto() || demoPublico() || demoPruebas();
+/** Acceso público (sin clave) con límites de peticiones y de sesiones por IP. */
+const accesoPublico = () => demoPublico() || demoPruebas();
 const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
 
 router.use(async (req, res, next) => {
@@ -28,7 +31,7 @@ router.use(async (req, res, next) => {
   // base distinta) → 503 explícito: el login lo muestra y permite reintentar, en vez de confundirlo con «demostración apagada».
   if (!demoStatus().enabled) return res.status(404).json({ error: "Ruta no encontrada" });
   if (!(await demoDisponible())) return res.status(503).json({ error: demoMotivo() || "La demostración no está disponible.", demo: true });
-  if (demoPublico()) {
+  if (accesoPublico()) {
     const ip = ipCliente(req);
     const espera = rutasPorIp.espera(ip);
     if (espera > 0) {
@@ -40,16 +43,22 @@ router.use(async (req, res, next) => {
   next();
 });
 
+// Orden del selector: equipo administrativo (admin, coordinación, gestor, analista, pasante) y luego docentes, como el acceso de desarrollo.
+const ORDEN_ROL = ["admin", "coordinacion", "gestor", "analista", "pasante", "docente"];
+
 async function usuariosDemo() {
   const r = await pool.query(
     `SELECT id, nombre, apellido, correo, rol, foto_url
      FROM usuarios
      WHERE estado = 'activo' AND google_sub IS NULL AND LOWER(correo) = ANY($1::text[])
-     ORDER BY (rol = 'admin') DESC, nombre, apellido`,
-    [DEMO_EMAILS]
+     ORDER BY array_position($2::text[], rol::text), nombre, apellido`,
+    [demoEmails(), ORDEN_ROL]
   );
   return r.rows;
 }
+
+// Etiqueta del rol solo en pruebas públicas (seis perfiles); los demás modos responden exactamente como antes.
+const conEtiqueta = (u) => (demoPruebas() ? { ...u, rol_etiqueta: ETIQUETA_ROL[u.rol] ?? u.rol } : u);
 
 function crearPase() {
   return jwt.sign({ scope: "demo-pase" }, getJwtSecret(), { algorithm: "HS256", issuer: SESSION_ISSUER, audience: PASE_AUDIENCE, expiresIn: PASE_TTL });
@@ -67,22 +76,25 @@ function paseValido(req) {
   }
 }
 
-// Las cinco tarjetas (nombre, apellido, correo, rol) son públicas a propósito: sin la clave no sirven para entrar (la sesión exige el pase).
-// No incluye ids ni foto.
+// Las tarjetas (nombre, apellido, correo, rol) son públicas a propósito: con clave, sin ella no sirven para entrar (la sesión exige el pase);
+// en los modos sin clave son el propio selector. No incluye ids ni foto.
 router.get("/estado", async (_req, res) => {
   let usuarios;
   try {
-    usuarios = (await usuariosDemo()).map(({ nombre, apellido, correo, rol }) => ({ nombre, apellido, correo, rol }));
+    usuarios = (await usuariosDemo()).map(({ nombre, apellido, correo, rol }) => conEtiqueta({ nombre, apellido, correo, rol }));
   } catch (error) {
     console.error("Error en GET /auth/demo/estado", error?.message);
     return res.status(503).json({ error: "No se pudieron leer los usuarios de la demostración.", demo: true });
   }
   res.json({
     habilitado: true,
-    abierto: demoAbierto(),
+    abierto: demoAbierto() || demoPruebas(),
     publico: demoPublico(),
+    pruebas: demoPruebas(),
     usuarios,
-    entorno: demoAbierto()
+    entorno: demoPruebas()
+      ? { base: DEMO_DB, datos: "sinteticos", solo_lectura: false, aviso: AVISO_PRUEBAS, detalle: "Acceso de prueba sin contraseña. Cada perfil opera con los permisos de su rol; no ingreses datos personales reales." }
+      : demoAbierto()
       ? { base: DEMO_DB, datos: "sinteticos", solo_lectura: false, aviso: "Entorno de pruebas con datos sintéticos; los cambios están permitidos." }
       : { base: DEMO_DB, datos: "sinteticos", solo_lectura: true, aviso: "Entorno de demostración con datos sintéticos; solo lectura." },
   });
@@ -91,7 +103,7 @@ router.get("/estado", async (_req, res) => {
 router.post("/acceso", async (req, res) => {
   if (sinClave()) {
     try {
-      return res.json({ pase: crearPase(), usuarios: (await usuariosDemo()).map(publicUser) });
+      return res.json({ pase: crearPase(), usuarios: (await usuariosDemo()).map((u) => conEtiqueta(publicUser(u))) });
     } catch (error) {
       console.error("Error en POST /auth/demo/acceso", error?.message);
       return res.status(500).json({ error: "Error interno" });
@@ -112,7 +124,7 @@ router.post("/acceso", async (req, res) => {
   }
   porIp.exito(ip);
   try {
-    res.json({ pase: crearPase(), usuarios: (await usuariosDemo()).map(publicUser) });
+    res.json({ pase: crearPase(), usuarios: (await usuariosDemo()).map((u) => conEtiqueta(publicUser(u))) });
   } catch (error) {
     console.error("Error en POST /auth/demo/acceso", error?.message);
     res.status(500).json({ error: "Error interno" });
@@ -122,7 +134,7 @@ router.post("/acceso", async (req, res) => {
 router.get("/usuarios", async (req, res) => {
   if (!paseValido(req)) return res.status(401).json({ error: "Acceso de demostración vencido" });
   try {
-    res.json({ usuarios: (await usuariosDemo()).map(publicUser) });
+    res.json({ usuarios: (await usuariosDemo()).map((u) => conEtiqueta(publicUser(u))) });
   } catch (error) {
     console.error("Error en GET /auth/demo/usuarios", error?.message);
     res.status(500).json({ error: "Error interno" });
@@ -133,7 +145,7 @@ router.post("/sesion", async (req, res) => {
   if (!paseValido(req)) return res.status(401).json({ error: "Acceso de demostración vencido" });
   // Solo una cadena: un arreglo u objeto no se convierte (String(["a@b"]) coincidiría con "a@b").
   const correo = typeof req.body?.correo === "string" ? req.body.correo.trim().toLowerCase() : "";
-  if (demoPublico()) {
+  if (accesoPublico()) {
     const ip = ipCliente(req);
     const espera = Math.max(sesionesPorIp.espera(ip), sesionesGlobal.espera(GLOBAL));
     if (espera > 0) {
@@ -149,7 +161,14 @@ router.post("/sesion", async (req, res) => {
     const semestre = (await pool.query(
       `SELECT codigo, fecha_inicio, fecha_fin, numero_semanas FROM semestres WHERE activo = TRUE ORDER BY fecha_inicio DESC LIMIT 1`
     )).rows[0] || null;
-    res.json({ token: createDemoSessionToken(user), user: publicUser(user), semestre, entorno: "demo", solo_lectura: !demoAbierto() });
+    if (demoPruebas()) console.log(JSON.stringify({ evento: "pruebas_publicas_sesion", usuario_id: Number(user.id), rol: user.rol }));
+    res.json({
+      token: createDemoSessionToken(user),
+      user: publicUser(user),
+      semestre,
+      entorno: demoPruebas() ? "pruebas" : "demo",
+      solo_lectura: !demoAbierto() && !demoPruebas(),
+    });
   } catch (error) {
     console.error("Error en POST /auth/demo/sesion", error?.message);
     res.status(500).json({ error: "Error interno" });

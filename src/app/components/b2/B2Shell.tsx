@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
 import { API_BASE, apiFetch as fetch } from "../../config/api";
-import { clearSession, etiquetaRol, inicioDe, isDemoSession, isDevSession, puede } from "../../config/auth";
+import { clearSession, etiquetaRol, inicioDe, isDemoSession, isDevSession, isPruebasSession, puede } from "../../config/auth";
 import { useCurrentSemester, useCurrentUser } from "../../hooks/useCurrentUser";
 import { notify } from "../../lib/notify";
 import { NotificationPanel } from "../NotificationPanel";
@@ -346,14 +346,23 @@ function Estructura({ rol }: { rol: RolShell }) {
   );
 }
 
-/** Aviso permanente en sesiones de demostración (solo lectura). El bloqueo de escrituras es del servidor; esto solo informa. */
+/** Aviso permanente en sesiones de demostración (solo lectura) o de pruebas públicas. Las restricciones son del servidor; esto solo informa. */
 function BandaDemo() {
   const navigate = useNavigate();
-  if (!isDemoSession()) return null;
+  const pruebas = isPruebasSession();
+  if (!isDemoSession() && !pruebas) return null;
   const salir = () => {
     clearSession();
     navigate("/", { replace: true });
   };
+  if (pruebas) {
+    return (
+      <div className="b2-demo b2-pruebas" role="status" data-testid="aviso-pruebas">
+        <span><strong>ENTORNO DE PRUEBAS — DATOS FICTICIOS</strong> · Acceso de prueba sin contraseña: no ingreses datos personales reales</span>
+        <button type="button" className="b2-demo-salir" onClick={salir}>Cambiar de perfil</button>
+      </div>
+    );
+  }
   return (
     <div className="b2-demo" role="status">
       <span><strong>Modo demostración</strong> · Datos sintéticos · Solo lectura: los cambios están deshabilitados</span>

@@ -1,6 +1,6 @@
 import jwt from "jsonwebtoken";
 import { pool } from "../db.js";
-import { demoBloqueo, demoDisponible, esUsuarioDemo } from "../config/demo.js";
+import { crearLimitador, demoBloqueo, demoDisponible, demoPruebas, esUsuarioDemo, ipCliente, pruebasValidarUsuario } from "../config/demo.js";
 import { ROLES } from "../services/permisos.js";
 
 export const SESSION_ISSUER = "proysocial-api";
@@ -57,6 +57,35 @@ export function createDemoSessionToken(user) {
   );
 }
 
+// Pruebas públicas: tope de escrituras por IP y global (en memoria, por instancia) para frenar abuso del acceso sin clave.
+const escriturasPorIp = crearLimitador({ max: Number(process.env.PRUEBAS_ESCRITURAS_IP || 300), ventanaMs: 15 * 60 * 1000 });
+const escriturasGlobal = crearLimitador({ max: Number(process.env.PRUEBAS_ESCRITURAS_GLOBAL || 3000), ventanaMs: 15 * 60 * 1000 });
+
+/** Controles adicionales de una sesión de PRUEBAS PÚBLICAS sobre una escritura. Devuelve { status, error } si se rechaza, o null. */
+/** Pruebas públicas: cuenta la escritura; devuelve los segundos de espera si se superó el tope (por IP o global), o 0. */
+function limitarEscrituras(req) {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return 0;
+  const ip = ipCliente(req);
+  const espera = Math.max(escriturasPorIp.espera(ip), escriturasGlobal.espera("*"));
+  if (espera > 0) return espera;
+  escriturasPorIp.fallo(ip);
+  escriturasGlobal.fallo("*");
+  return 0;
+}
+
+/** Pruebas públicas, gestión de usuarios: solo identidades sintéticas y los nueve perfiles protegidos. Devuelve { status, error } o null. */
+async function controlarPruebas(req) {
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return null;
+  const ruta = String(req.originalUrl || "").split("?")[0].toLowerCase().replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+  const m = ruta.match(/^\/admin\/usuarios(?:\/(\d+))?$/);
+  if (m && ["POST", "PUT", "PATCH"].includes(req.method)) {
+    const actual = m[1] ? (await pool.query(`SELECT correo, rol FROM usuarios WHERE id = $1`, [Number(m[1])])).rows[0] ?? null : null;
+    const motivo = pruebasValidarUsuario(req.body, actual);
+    if (motivo) return { status: 403, error: motivo };
+  }
+  return null;
+}
+
 export async function requireAuth(req, res, next) {
   const header = String(req.get("authorization") || "");
   const match = header.match(/^Bearer\s+(.+)$/i);
@@ -80,7 +109,13 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ error: "Sesión inválida" });
     }
     if (esDemo) {
+      // Marca temprana: la bitácora de pruebas públicas (index.js) registra también las escrituras RECHAZADAS aquí (403/429), con el perfil.
+      req.demo = true;
+      req.demoSujeto = userId;
       if (!(await demoDisponible())) return res.status(401).json({ error: "La demostración no está disponible" });
+      // Pruebas públicas: el tope cuenta TODA escritura (también las que se rechazarán a continuación).
+      const limite = demoPruebas() ? limitarEscrituras(req) : null;
+      if (limite) return res.status(429).set("Retry-After", String(limite)).json({ error: "Demasiadas operaciones de prueba. Inténtalo más tarde.", demo: true });
       const bloqueo = demoBloqueo(req.method, req.originalUrl);
       if (bloqueo) return res.status(403).json({ error: bloqueo, demo: true });
     }
@@ -103,6 +138,10 @@ export async function requireAuth(req, res, next) {
 
     if (esDemo && !esUsuarioDemo(result.rows[0].correo)) {
       return res.status(401).json({ error: "La sesión ya no está autorizada" });
+    }
+    if (esDemo && demoPruebas()) {
+      const rechazo = await controlarPruebas(req);
+      if (rechazo) return res.status(rechazo.status).set(rechazo.headers ?? {}).json({ error: rechazo.error, demo: true });
     }
 
     req.user = result.rows[0];

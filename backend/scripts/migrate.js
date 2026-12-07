@@ -57,7 +57,28 @@ const migracionesConCompuerta = {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const migrationsDir = path.resolve(here, "../migrations");
 
+/**
+ * --verificar: SOLO LECTURA. Muestra la base conectada, el rol, y cada migración como aplicada / pendiente / pendiente con compuerta (y si su
+ * variable está definida en esta sesión). No crea schema_migrations ni aplica nada. Sale con código 0.
+ */
+async function verificar() {
+  const info = (await pool.query(`SELECT current_database() AS base, current_user AS usuario, to_regclass('schema_migrations') AS tabla`)).rows[0];
+  console.log(`Base: ${info.base} · usuario: ${info.usuario}`);
+  const aplicadas = info.tabla ? new Set((await pool.query(`SELECT nombre FROM schema_migrations`)).rows.map((r) => r.nombre)) : new Set();
+  const conocidas = new Set(migrationFiles);
+  const pendientes = [];
+  for (const file of migrationFiles) {
+    if (aplicadas.has(file)) continue;
+    const compuerta = migracionesConCompuerta[file];
+    pendientes.push(file);
+    console.log(`PENDIENTE  ${file}${compuerta ? ` · compuerta ${compuerta} ${process.env[compuerta] === "1" ? "DEFINIDA (se aplicaría)" : "no definida (se omitiría)"}` : ""}`);
+  }
+  const extra = [...aplicadas].filter((n) => !conocidas.has(n));
+  console.log(`Aplicadas: ${aplicadas.size} · pendientes: ${pendientes.length}${extra.length ? ` · registradas que este código no conoce: ${extra.join(", ")}` : ""}`);
+}
+
 async function migrate() {
+  if (process.argv.includes("--verificar")) return verificar();
   await pool.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       nombre TEXT PRIMARY KEY,
@@ -103,7 +124,7 @@ async function migrate() {
 
 migrate()
   .then(() => {
-    console.log("Migraciones completadas.");
+    console.log(process.argv.includes("--verificar") ? "Verificación terminada (sin cambios)." : "Migraciones completadas.");
     process.exitCode = 0;
   })
   .catch((error) => {

@@ -8,6 +8,7 @@
 //   (tabla docente_responsables, fase29). Admin y coordinación tienen alcance global.
 // · Es una propuesta de MÍNIMOS PRIVILEGIOS pendiente de aprobación institucional (ver docs/MEJORAS_PROYSOCIAL_OBSERVACIONES_PILOTO.md §4).
 import { ErrorNegocio } from "./matrizService.js";
+import { demoPruebas } from "../config/demo.js";
 
 export const ROLES = ["admin", "coordinacion", "gestor", "analista", "pasante", "docente"];
 /** Perfiles que entran al portal administrativo. */
@@ -159,7 +160,8 @@ export function guardiaAdmin(db) {
       if (!esAdministrativo(rol)) return res.status(403).json({ error: "No tienes permisos para esta acción" });
       const permiso = permisoDeRuta(req.method, req.path);
       if (!puede(rol, permiso)) return res.status(403).json({ error: "No tienes permisos para esta acción", permiso });
-      req.permisos = permisosEfectivos(rol, { demo: req.demo === true });
+      // En pruebas públicas los documentos son ficticios (prefijo obligatorio) y R6 debe poder evaluarse: no se retiran sus permisos.
+      req.permisos = permisosEfectivos(rol, { demo: req.demo === true && !demoPruebas() });
       if (tieneAlcanceGlobal(rol)) {
         req.alcance = { global: true };
         return next();

@@ -572,3 +572,9 @@ a.b2-doc:hover { background: var(--c-hover); }
 .b2-demo strong { color: var(--c-primary); font-weight: 800; }
 .b2-demo-salir { min-height: 28px; padding: 2px 4px; background: none; border: 0; color: var(--c-primary); font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .b2-demo-salir:hover { color: var(--c-primary-hover); }
+
+/* Pruebas públicas: el aviso es permanente y más visible que el de la demostración (nunca se confunde con el sistema institucional). */
+.b2-pruebas { background: var(--c-primary); border-bottom-color: var(--c-primary); color: var(--c-on-dark); }
+.b2-pruebas strong { color: var(--c-on-dark); letter-spacing: 0.03em; }
+.b2-pruebas .b2-demo-salir { color: var(--c-on-dark); }
+.b2-pruebas .b2-demo-salir:hover { color: var(--c-on-dark); opacity: 0.85; }

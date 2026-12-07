@@ -58,6 +58,21 @@ export function setDemoSession(on: boolean) {
   else window.localStorage.removeItem(DEMO_KEY);
 }
 
+const PRUEBAS_KEY = "proysocial:pruebas";
+
+/** Marca de interfaz: la sesión es del ENTORNO DE PRUEBAS PÚBLICAS (nueve perfiles, escritura según el rol). Solo muestra el aviso permanente
+ *  y el cambio de perfil; las restricciones las aplica el servidor. */
+export function isPruebasSession() {
+  try { return window.localStorage.getItem(PRUEBAS_KEY) === "1"; } catch { return false; }
+}
+
+export function setPruebasSession(on: boolean) {
+  try {
+    if (on) window.localStorage.setItem(PRUEBAS_KEY, "1");
+    else window.localStorage.removeItem(PRUEBAS_KEY);
+  } catch { /* sin almacenamiento: sin aviso visual (el servidor sigue aplicando las restricciones) */ }
+}
+
 /** Marca de interfaz: la sesión se abrió con el acceso de desarrollo LOCAL (perfiles sintéticos). Solo habilita el atajo «Cambiar de perfil
  *  de prueba» en compilaciones de desarrollo; el servidor no le da ningún significado. */
 export function isDevSession() {
@@ -151,6 +166,7 @@ export function clearSession() {
   window.localStorage.removeItem(USER_KEY);
   window.localStorage.removeItem(SEMESTER_KEY);
   window.localStorage.removeItem(DEV_KEY);
+  window.localStorage.removeItem(PRUEBAS_KEY);
   window.google?.accounts.id.disableAutoSelect();
 }
 

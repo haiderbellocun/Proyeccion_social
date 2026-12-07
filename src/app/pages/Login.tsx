@@ -3,7 +3,7 @@ import { Navigate, useNavigate } from "react-router";
 import { AlertCircle, ChevronDown, ChevronRight, Info, KeyRound, Loader2 } from "lucide-react";
 import "@fontsource-variable/nunito-sans";
 import { API_BASE } from "../config/api";
-import { clearSession, etiquetaRol, getDemoPase, getSessionToken, readCurrentUser, saveSession, setDemoPase, setDemoSession, setDevSession, type UserRole } from "../config/auth";
+import { clearSession, etiquetaRol, getDemoPase, getSessionToken, readCurrentUser, saveSession, setDemoPase, setDemoSession, setDevSession, setPruebasSession, type UserRole } from "../config/auth";
 import { notify } from "../lib/notify";
 import "../components/b2/b2.css";
 import "./login-b2.css";
@@ -51,7 +51,7 @@ type DevUser = { id: number; nombre: string; apellido: string; correo: string; r
 const ORDEN_ROL: UserRole[] = ["admin", "coordinacion", "gestor", "analista", "pasante", "docente"];
 type GoogleEstado = "sin-configurar" | "cargando" | "listo" | "error";
 
-type CardUser = Pick<DevUser, "nombre" | "apellido" | "correo" | "rol">;
+type CardUser = Pick<DevUser, "nombre" | "apellido" | "correo" | "rol" | "rol_etiqueta">;
 type DemoCarga = "cargando" | "listo" | "error";
 
 const iniciales = (u: CardUser) => `${u.nombre.trim()[0] ?? ""}${u.apellido.trim()[0] ?? ""}`.toUpperCase();
@@ -112,6 +112,8 @@ export default function Login() {
   const [demoActivo, setDemoActivo] = useState(false);
   // Modo abierto del piloto: sin clave y con escritura (datos sintéticos de pruebas con revisores).
   const [demoAbierto, setDemoAbierto] = useState(false);
+  // Pruebas públicas del piloto: nueve perfiles sin clave; cada uno escribe según los permisos reales de su rol (los aplica el servidor).
+  const [demoPruebas, setDemoPruebas] = useState(false);
   const [demoCarga, setDemoCarga] = useState<DemoCarga>("cargando");
   const [demoFallo, setDemoFallo] = useState("");
   const [demoReintento, setDemoReintento] = useState(0);
@@ -141,6 +143,7 @@ export default function Login() {
       if (!Array.isArray(d.usuarios) || !d.usuarios.length) throw new Error("El servidor no devolvió usuarios de demostración.");
       setDemoActivo(true);
       setDemoAbierto(Boolean(d.abierto));
+      setDemoPruebas(Boolean(d.pruebas));
       setDemoUsers(d.usuarios as CardUser[]);
       const pase = getDemoPase();
       // Abierto (escribe) o público (solo lectura): no hay clave; cada tarjeta inicia sesión directamente.
@@ -183,6 +186,7 @@ export default function Login() {
       if (!response.ok) throw new Error(data.error || "No se pudo abrir la demostración");
       saveSession(data.token, data.user);
       setDemoSession(!demoAbierto);
+      setPruebasSession(demoPruebas);
       navigate(data.user.rol === "docente" ? "/docente" : "/admin", { replace: true });
     } catch (cause) {
       setDemoElegido("");
@@ -421,7 +425,7 @@ export default function Login() {
                     <span className="lg-dev-tag">DEMO</span>
                     <span>
                       <strong>{demoAbierto ? "Entorno de pruebas" : "Entorno de demostración"}</strong>
-                      <span>{demoAbierto ? "Datos sintéticos · Puedes probar y modificar" : "Datos sintéticos · Solo lectura"}</span>
+                      <span>{demoPruebas ? "Datos ficticios · Elige un perfil, sin contraseña" : demoAbierto ? "Datos sintéticos · Puedes probar y modificar" : "Datos sintéticos · Solo lectura"}</span>
                     </span>
                   </span>
                 </div>
@@ -437,29 +441,48 @@ export default function Login() {
                     </div>
                   </div>
                 )}
+                {demoPruebas && (
+                  <p className="lg-aviso lg-pruebas" role="note" data-testid="aviso-pruebas-login">
+                    <Info aria-hidden />
+                    <span>
+                      <strong>ENTORNO DE PRUEBAS — DATOS FICTICIOS.</strong> Acceso de prueba sin contraseña: no es un acceso institucional. Cada perfil
+                      opera con los permisos de su rol y los cambios los ven todos los visitantes. No ingreses datos personales reales.
+                    </span>
+                  </p>
+                )}
                 {demoCarga === "cargando" && <div className="lg-esqueleto" aria-hidden />}
                 {demoCarga === "listo" && (
                   <>
                     <ul className="lg-dev-lista" aria-label="Usuarios de la demostración">
-                      {demoUsers.map((u, i) => {
+                      {(demoPruebas
+                        ? [
+                            { id: "adm", titulo: "Equipo administrativo", lista: demoUsers.filter((u) => u.rol !== "docente") },
+                            { id: "doc", titulo: "Docentes", lista: demoUsers.filter((u) => u.rol === "docente") },
+                          ]
+                        : [{ id: "", titulo: "", lista: demoUsers }]
+                      ).filter((g) => g.lista.length > 0).flatMap((g) => [
+                        ...(g.titulo ? [<li key={`g-${g.id}`} className="lg-dev-grupo" aria-hidden="true">{g.titulo}</li>] : []),
+                        ...g.lista.map((u) => {
+                        const i = demoUsers.indexOf(u);
                         const elegido = demoElegido === u.correo || demoPendiente === u.correo;
+                        const etiqueta = demoPruebas ? (u.rol_etiqueta ?? etiquetaRol(u.rol)) : u.rol === "admin" ? "Administrador" : "Docente";
+                        const administrativo = demoPruebas ? u.rol !== "docente" : u.rol === "admin";
                         return (
                           <li key={u.correo} style={{ "--i": i } as CSSProperties}>
                             <button
                               type="button"
                               data-testid="demo-usuario"
-                              className={`lg-user${elegido ? " is-selected" : ""}${u.rol === "admin" ? " is-admin" : ""}`}
+                              className={`lg-user${elegido ? " is-selected" : ""}${administrativo ? " is-admin" : ""}`}
                               disabled={loading}
                               aria-busy={demoElegido === u.correo && loading}
+                              aria-label={demoPruebas ? `Entrar como ${u.nombre} ${u.apellido}, ${etiqueta}` : undefined}
                               onClick={() => handleDemoTarjeta(u.correo)}
                             >
                               <span className="lg-av" aria-hidden>{iniciales(u)}</span>
                               <span className="lg-user-d">
                                 <span className="lg-user-l">
                                   <span className="lg-user-n">{u.nombre} {u.apellido}</span>
-                                  <span className={`lg-rol${u.rol === "admin" ? " is-admin" : ""}`}>
-                                    {u.rol === "admin" ? "Administrador" : "Docente"}
-                                  </span>
+                                  <span className={`lg-rol${administrativo ? " is-admin" : ""}`}>{etiqueta}</span>
                                 </span>
                                 <span className="lg-user-c">{u.correo}</span>
                               </span>
@@ -467,7 +490,8 @@ export default function Login() {
                             </button>
                           </li>
                         );
-                      })}
+                        }),
+                      ])}
                     </ul>
                     {!demoAutorizado && demoPendiente && (
                       <form className="lg-demo-form" onSubmit={handleDemoClave} data-testid="demo-clave-form">
