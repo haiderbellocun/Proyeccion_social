@@ -38,7 +38,9 @@ try {
 
   await alLogin();
   const texto = await p.texto();
-  ok("aviso «ENTORNO DE PRUEBAS — DATOS FICTICIOS» en el acceso", (await E(p, "return document.querySelector('[data-testid=aviso-pruebas-login]')?.innerText || ''")).includes(AVISO));
+  ok("subtítulo del selector «Datos ficticios · Elige un perfil, sin contraseña»",
+    (await E(p, "return document.querySelector('[data-testid=demo-selector] .lg-demo-cab')?.innerText || ''")).includes("Datos ficticios · Elige un perfil, sin contraseña"));
+  ok("sin recuadro informativo de pruebas en el acceso", (await n("[data-testid=aviso-pruebas-login], .lg-aviso.lg-pruebas")) === 0);
   ok("nueve tarjetas: cinco administrativas y cuatro docentes, agrupadas", (await n("[data-testid=demo-usuario]")) === 9 && admins.length === 5 && docentes.length === 4
     && texto.includes("Equipo administrativo") && texto.includes("Docentes"));
   const tarjetas = await E(p, "return [...document.querySelectorAll('[data-testid=demo-usuario]')].map(b=>b.innerText.replace(/\\s+/g,' ').trim())");

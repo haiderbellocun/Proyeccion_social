@@ -441,15 +441,6 @@ export default function Login() {
                     </div>
                   </div>
                 )}
-                {demoPruebas && (
-                  <p className="lg-aviso lg-pruebas" role="note" data-testid="aviso-pruebas-login">
-                    <Info aria-hidden />
-                    <span>
-                      <strong>ENTORNO DE PRUEBAS — DATOS FICTICIOS.</strong> Acceso de prueba sin contraseña: no es un acceso institucional. Cada perfil
-                      opera con los permisos de su rol y los cambios los ven todos los visitantes. No ingreses datos personales reales.
-                    </span>
-                  </p>
-                )}
                 {demoCarga === "cargando" && <div className="lg-esqueleto" aria-hidden />}
                 {demoCarga === "listo" && (
                   <>

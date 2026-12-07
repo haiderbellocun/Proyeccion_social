@@ -274,7 +274,3 @@
 .lg-dev-grupo { margin: 6px 0 0; padding: 0 2px; font-size: var(--fs-sm); font-weight: 700; letter-spacing: 0.02em; color: var(--c-text-3); }
 .lg-dev-grupo:first-child { margin-top: 0; }
 @media (min-width: 481px) { .lg-dev-lista { max-height: 380px; } }
-
-/* Pruebas públicas: aviso permanente de datos ficticios sobre el selector de perfiles. */
-.lg-aviso.lg-pruebas { margin: 0 0 10px; border-color: var(--c-primary); }
-.lg-aviso.lg-pruebas strong { color: var(--c-primary); font-weight: 800; }
