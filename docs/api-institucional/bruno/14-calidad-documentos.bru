@@ -1,0 +1,25 @@
+meta {
+  name: 14 Calidad de documentos
+  type: http
+  seq: 14
+}
+
+get {
+  url: {{baseUrl}}/calidad/documentos
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("totales coherentes y sin datos personales", function () {
+    expect(res.getStatus()).to.equal(200);
+    const d = res.getBody().datos;
+    expect(d.con_documento + d.sin_documento + d.incompletos).to.equal(d.personas);
+    expect(d.duplicados_tipo_numero.grupos).to.equal(0);
+    expect(JSON.stringify(d)).to.not.match(/numero_documento"\s*:/);
+  });
+}

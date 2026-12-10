@@ -1,0 +1,26 @@
+meta {
+  name: 30 Indicadores del semestre (iguales al panel)
+  type: http
+  seq: 30
+}
+
+get {
+  url: {{baseUrl}}/indicadores/semestre
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200 con meta", function () { expect(res.getStatus()).to.equal(200); expect(res.getBody().meta).to.have.property("version_contrato"); });
+  test("métricas oficiales, avance acumulado y alcance", function () {
+    const d = res.getBody().datos;
+    expect(d.metricas).to.have.property("total");
+    expect(d).to.have.property("avance_acumulado");
+    expect(d.evolucion_acumulada).to.be.an("array");
+    expect(d).to.have.property("alcance");
+  });
+}

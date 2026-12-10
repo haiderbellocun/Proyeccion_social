@@ -1,0 +1,24 @@
+meta {
+  name: 17 Grupos del semestre
+  type: http
+  seq: 17
+}
+
+get {
+  url: {{baseUrl}}/grupos?semestre={{semestre}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("grupos del semestre pedido", function () {
+    expect(res.getStatus()).to.equal(200);
+    res.getBody().datos.forEach((g) => expect(g.semestre).to.equal(bru.getEnvVar("semestre")));
+    const g = res.getBody().datos[0];
+    if (g) bru.setVar("grupoId", g.id);
+  });
+}

@@ -1,0 +1,22 @@
+meta {
+  name: 29 Evidencias (metadatos, sin enlaces)
+  type: http
+  seq: 29
+}
+
+get {
+  url: {{baseUrl}}/evidencias?limite=100
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200 con meta", function () { expect(res.getStatus()).to.equal(200); expect(res.getBody().meta).to.have.property("version_contrato"); });
+  test("sin url, drive_id ni título", function () {
+    res.getBody().datos.forEach((e) => { ["url", "url_clave", "drive_id", "titulo"].forEach((k) => expect(e).to.not.have.property(k)); });
+  });
+}

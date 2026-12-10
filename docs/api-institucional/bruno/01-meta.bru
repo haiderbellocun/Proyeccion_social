@@ -1,0 +1,27 @@
+meta {
+  name: 01 Meta
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/meta
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200, consumidor autorizado con lectura completa", function () {
+    expect(res.getStatus()).to.equal(200);
+    const d = res.getBody().datos;
+    expect(d.autorizacion).to.equal("integracion_lectura_completa");
+    expect(d.recursos_implementados).to.include("GET /personas");
+    expect(res.getBody().meta.zona_horaria).to.equal("America/Bogota");
+    expect(res.getHeader("cache-control")).to.equal("no-store");
+    expect(res.getHeader("proysocial-entorno")).to.equal(res.getBody().meta.entorno);
+  });
+}

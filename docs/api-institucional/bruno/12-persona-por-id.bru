@@ -1,0 +1,24 @@
+meta {
+  name: 12 Persona por id
+  type: http
+  seq: 12
+}
+
+get {
+  url: {{baseUrl}}/personas/{{personaId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("detalle con relaciones administrativas", function () {
+    expect(res.getStatus()).to.equal(200);
+    const d = res.getBody().datos;
+    expect(d.id).to.equal(bru.getVar("personaId"));
+    expect(d.relaciones).to.have.all.keys("responsables", "docentes_asignados", "asignaciones_grupo", "iniciativas");
+  });
+}

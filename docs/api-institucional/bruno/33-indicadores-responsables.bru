@@ -1,0 +1,22 @@
+meta {
+  name: 33 Indicadores por responsable
+  type: http
+  seq: 33
+}
+
+get {
+  url: {{baseUrl}}/indicadores/responsables?tipo=analista
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200, o 503 si la base no tiene fase29", function () {
+    expect([200, 503]).to.include(res.getStatus());
+    if (res.getStatus() === 200) res.getBody().datos.forEach((x) => expect(x.tipo).to.equal("analista"));
+  });
+}

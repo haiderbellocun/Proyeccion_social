@@ -1,0 +1,23 @@
+meta {
+  name: 24 Iniciativa con cronograma
+  type: http
+  seq: 24
+}
+
+get {
+  url: {{baseUrl}}/iniciativas/{{iniciativaId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("detalle o 404 si no hay iniciativas", function () {
+    if (!bru.getVar("iniciativaId")) return;
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().datos.cronograma).to.be.an("array");
+  });
+}

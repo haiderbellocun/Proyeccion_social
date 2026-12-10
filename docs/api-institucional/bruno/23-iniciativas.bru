@@ -1,0 +1,25 @@
+meta {
+  name: 23 Iniciativas
+  type: http
+  seq: 23
+}
+
+get {
+  url: {{baseUrl}}/iniciativas?limite=50
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200 con meta", function () { expect(res.getStatus()).to.equal(200); expect(res.getBody().meta).to.have.property("version_contrato"); });
+  test("página con participantes", function () {
+    const b = res.getBody();
+    expect(b.paginacion).to.have.property("hay_mas");
+    b.datos.forEach((i) => expect(i.participantes).to.be.an("array"));
+    if (b.datos[0]) bru.setVar("iniciativaId", b.datos[0].id);
+  });
+}

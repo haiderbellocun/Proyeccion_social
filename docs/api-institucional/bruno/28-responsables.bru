@@ -1,0 +1,22 @@
+meta {
+  name: 28 Responsables (historial)
+  type: http
+  seq: 28
+}
+
+get {
+  url: {{baseUrl}}/responsables?limite=100
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200, o 503 si la base no tiene fase29", function () {
+    expect([200, 503]).to.include(res.getStatus());
+    if (res.getStatus() === 200) res.getBody().datos.forEach((r) => { expect(r).to.not.have.property("motivo"); expect(r).to.have.property("vigente"); });
+  });
+}

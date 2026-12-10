@@ -1,0 +1,23 @@
+meta {
+  name: 09 Cursor reutilizado con otros filtros (400)
+  type: http
+  seq: 9
+}
+
+get {
+  url: {{baseUrl}}/personas?limite=2&rol=docente&cursor={{cursorPersonas}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("el cursor queda ligado a los filtros", function () {
+    if (!bru.getVar("cursorPersonas")) return;
+    expect(res.getStatus()).to.equal(400);
+    expect(res.getBody().codigo).to.equal("cursor_invalido");
+  });
+}

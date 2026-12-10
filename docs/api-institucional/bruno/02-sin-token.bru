@@ -1,0 +1,23 @@
+meta {
+  name: 02 Sin token (401)
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/personas
+  body: none
+  auth: none
+}
+
+tests {
+  test("anónimo rechazado", function () {
+    expect(res.getStatus()).to.equal(401);
+    expect(res.getHeader("www-authenticate")).to.contain("Bearer");
+  });
+  test("problem+json con codigo y correlacion_id", function () {
+    expect(res.getHeader("content-type")).to.contain("application/problem+json");
+    expect(res.getBody().codigo).to.equal("no_autenticado");
+    expect(res.getBody().correlacion_id).to.be.a("string");
+  });
+}

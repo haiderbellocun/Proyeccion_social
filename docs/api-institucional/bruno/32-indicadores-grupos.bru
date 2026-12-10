@@ -1,0 +1,20 @@
+meta {
+  name: 32 Indicadores por grupo
+  type: http
+  seq: 32
+}
+
+get {
+  url: {{baseUrl}}/indicadores/grupos
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200 con meta", function () { expect(res.getStatus()).to.equal(200); expect(res.getBody().meta).to.have.property("version_contrato"); });
+  test("una sola página con todos los grupos", function () { expect(res.getBody().paginacion.hay_mas).to.equal(false); });
+}

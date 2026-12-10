@@ -1,0 +1,24 @@
+meta {
+  name: 06 Semestres
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/semestres?limite=1000
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("todos los semestres, a lo sumo uno activo, estado calculado", function () {
+    expect(res.getStatus()).to.equal(200);
+    const d = res.getBody().datos;
+    expect(d.filter((s) => s.activo).length).to.be.at.most(1);
+    d.forEach((s) => { expect(s.codigo).to.match(/^\d{4}[AB]$/); expect(["futuro", "en_curso", "cerrado", "sin_calendario"]).to.include(s.estado); });
+  });
+}

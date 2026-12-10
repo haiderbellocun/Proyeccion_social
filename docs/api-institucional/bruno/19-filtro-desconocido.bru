@@ -1,0 +1,24 @@
+meta {
+  name: 19 Filtro desconocido (400)
+  type: http
+  seq: 19
+}
+
+get {
+  url: {{baseUrl}}/personas?no_existe=1
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("los parámetros desconocidos se rechazan", function () { expect(res.getStatus()).to.equal(400); });
+  test("problem+json con codigo y correlacion_id", function () {
+    expect(res.getHeader("content-type")).to.contain("application/problem+json");
+    expect(res.getBody().codigo).to.equal("filtro_invalido");
+    expect(res.getBody().correlacion_id).to.be.a("string");
+  });
+}

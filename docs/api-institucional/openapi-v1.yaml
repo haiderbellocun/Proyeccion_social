@@ -1,0 +1,1392 @@
+openapi: 3.1.0
+info:
+  title: ProySocial · API institucional de integración (solo lectura)
+  version: 1.0.0
+  summary: Consulta y extracción completa de datos de ProySocial para Tecnología (CUN).
+  description: |
+    API **exclusivamente de consulta**: GET y HEAD. Única excepción documentada: `POST /personas/buscar`, que es una **consulta**
+    (no crea ni modifica nada; el usuario PostgreSQL solo tiene SELECT) y existe para que el número de documento viaje en el
+    cuerpo y nunca en la URL. Cualquier otro método o POST a otra ruta responde 405.
+
+    **Autorización (decisión definitiva):** token OIDC RS256 de una identidad registrada como consumidor activo con el permiso
+    `integracion_lectura_completa`. Con ese permiso se lee **todo** el catálogo; no hay alcances por recurso ni por campo y no se
+    aplica el alcance de los roles funcionales de ProySocial. No existe acceso anónimo. Los tokens de sesión o demo del piloto
+    (HS256, `iss=proysocial-api`, `aud=proysocial-web`, `scope=demo`) se rechazan con 401.
+
+    **Documento de identidad:** `tipo_documento` y `numero_documento` se entregan completos, como texto (con ceros iniciales).
+    `null` si la persona no lo tiene registrado. Llave de cruce: `tipo_documento + numero_documento`.
+    **El número de documento nunca va en la URL** (ni query ni ruta): una URL con `numero_documento`, `documento`, `numero`,
+    `num_documento` o `cedula` se rechaza con 400 `documento_en_url` antes de autenticar, sin repetir el valor. Los cursores no
+    contienen documentos.
+
+    **Extracción completa:** paginación por clave con `cursor`; sin tope de volumen total. Recorrer hasta `hay_mas: false`.
+    El cursor guarda la última clave vista, no una instantánea: lo insertado detrás de la posición no aparece, lo insertado
+    delante sí; lo eliminado delante no aparece; un cambio en una fila ya leída no se vuelve a entregar. No se garantiza
+    consistencia de instantánea entre páginas. No hay sincronización incremental (`actualizado_desde`) en v1.
+
+    **Estado:** todas las operaciones con `x-estado: implementado` están implementadas y probadas en local con PostgreSQL
+    (bloques 1 y 2). El servicio **no está desplegado** en GCP.
+  contact:
+    name: Equipo ProySocial
+servers:
+  - url: http://localhost:4100/integraciones/v1
+    description: Local (pruebas con emisor OIDC local)
+  - url: https://proysocial-integraciones-piloto-806151784585.us-east1.run.app/integraciones/v1
+    description: Cloud Run «proysocial-integraciones-piloto», datos sintéticos (NO desplegado; pendiente de autorización). Audiencia del token = origen de esta URL
+security:
+  - oidc: []
+tags:
+  - name: Servicio
+  - name: Personas
+  - name: Catálogos
+  - name: Operación
+  - name: Seguimiento
+  - name: Indicadores
+paths:
+  /meta:
+    get:
+      tags: [Servicio]
+      operationId: obtenerMeta
+      x-estado: implementado
+      summary: Información del servicio y del consumidor autenticado
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datos, meta]
+                properties:
+                  datos: { $ref: '#/components/schemas/InfoServicio' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+
+  /personas:
+    get:
+      tags: [Personas]
+      operationId: listarPersonas
+      x-estado: implementado
+      summary: Todas las personas (seis roles), con documento completo
+      description: |
+        Orden estable por `id` ascendente. Paginación por clave. Sin tope de volumen total.
+        El filtro `semestre` incluye a quien tenga el grupo vigente en ese semestre, lo haya tenido según el historial (fase28) o
+        figure en `docente_responsables` de ese semestre como docente o responsable (fase29).
+      parameters:
+        - name: rol
+          in: query
+          description: Uno o varios roles separados por coma.
+          schema: { type: string, example: 'docente,analista' }
+        - name: estado
+          in: query
+          schema: { type: string, enum: [activo, inactivo] }
+        - name: programa_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: escuela_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: grupo_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - $ref: '#/components/parameters/Semestre'
+        - name: tipo_documento
+          in: query
+          description: Filtra por TIPO. El número no se acepta en la URL; para buscar por documento use POST /personas/buscar.
+          schema: { $ref: '#/components/schemas/TipoDocumento' }
+        - name: con_documento
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+        - $ref: '#/components/parameters/Ids'
+        - name: creado_desde
+          in: query
+          schema: { type: string, format: date }
+        - name: creado_hasta
+          in: query
+          schema: { type: string, format: date }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Persona' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+
+  /personas/buscar:
+    post:
+      tags: [Personas]
+      operationId: buscarPersonaPorDocumento
+      x-estado: implementado
+      summary: Búsqueda segura por tipo y número de documento (consulta; el número va en el cuerpo)
+      description: |
+        Excepción documentada al «solo GET»: es una **consulta**. No escribe; el rol PostgreSQL solo tiene SELECT.
+        El número se normaliza como en la aplicación (mayúsculas; sin espacios, puntos ni guiones) y conserva ceros iniciales.
+        El mismo número con distinto tipo es otra persona; sin los ceros iniciales es otro documento.
+        Cuerpo JSON de máximo 1 KB, con exactamente `tipo_documento` y `numero_documento` como **texto** (un número JSON se rechaza
+        porque perdería los ceros). Sin parámetros de consulta. La auditoría registra los NOMBRES de los campos, nunca los valores.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tipo_documento, numero_documento]
+              properties:
+                tipo_documento: { $ref: '#/components/schemas/TipoDocumento' }
+                numero_documento: { type: string, minLength: 1, maxLength: 40, example: '0099900101' }
+            example: { tipo_documento: CC, numero_documento: '0099900101' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaPersonaDetalle' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '405': { $ref: '#/components/responses/MetodoNoPermitido' }
+        '413': { $ref: '#/components/responses/DemasiadoGrande' }
+        '415': { $ref: '#/components/responses/FormatoNoSoportado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+
+  /personas/{id}:
+    get:
+      tags: [Personas]
+      operationId: obtenerPersona
+      x-estado: implementado
+      summary: Persona por id, con relaciones administrativas e iniciativas
+      parameters:
+        - $ref: '#/components/parameters/IdRuta'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RespuestaPersonaDetalle' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+
+  /calidad/documentos:
+    get:
+      tags: [Personas]
+      operationId: calidadDocumentos
+      x-estado: implementado
+      summary: Calidad de la llave de cruce (totales sin datos personales)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datos, meta]
+                properties:
+                  datos: { $ref: '#/components/schemas/CalidadDocumentos' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+
+  /semestres:
+    get:
+      tags: [Catálogos]
+      operationId: listarSemestres
+      x-estado: implementado
+      summary: Semestres (orden por código)
+      parameters:
+        - name: activo
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Semestre' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+
+  /semestres/{codigo}:
+    get:
+      tags: [Catálogos]
+      operationId: obtenerSemestre
+      x-estado: implementado
+      parameters:
+        - name: codigo
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/CodigoSemestre' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  datos: { $ref: '#/components/schemas/Semestre' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+
+  /escuelas:
+    get:
+      tags: [Catálogos]
+      operationId: listarEscuelas
+      x-estado: implementado
+      parameters:
+        - $ref: '#/components/parameters/Ids'
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Escuela' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+
+  /programas:
+    get:
+      tags: [Catálogos]
+      operationId: listarProgramas
+      x-estado: implementado
+      parameters:
+        - name: escuela_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - $ref: '#/components/parameters/Ids'
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Programa' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+
+  /grupos:
+    get:
+      tags: [Catálogos]
+      operationId: listarGrupos
+      x-estado: implementado
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: activo
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+        - name: tipo_docente
+          in: query
+          schema: { type: string, enum: [ANTIGUO, NUEVO] }
+        - $ref: '#/components/parameters/Ids'
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Grupo' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+
+  /grupos/{id}:
+    get:
+      tags: [Catálogos]
+      operationId: obtenerGrupo
+      x-estado: implementado
+      parameters:
+        - $ref: '#/components/parameters/IdRuta'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  datos: { $ref: '#/components/schemas/Grupo' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+
+  /plantillas:
+    get:
+      tags: [Catálogos]
+      operationId: listarPlantillas
+      x-estado: implementado
+      summary: Plantillas de entregables con fechas calculadas desde el calendario del semestre
+      parameters:
+        - name: grupo_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - $ref: '#/components/parameters/Semestre'
+        - name: semana
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 99 }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Plantilla' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+
+  # ───────── Bloque 2 ─────────
+  /iniciativas:
+    get:
+      tags: [Operación]
+      operationId: listarIniciativas
+      x-estado: implementado
+      summary: Iniciativas (proyectos, convenios, actividades, capacitaciones) con participantes
+      description: |
+        Orden por `id`. El filtro `semestre` selecciona iniciativas cuyo cronograma (fecha_inicio … fecha_inicio + semanas·7 − 1) se
+        cruza con las fechas del semestre (404 si el semestre no existe). `docente_id` = responsable o participante.
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: tipo
+          in: query
+          schema: { type: string, enum: [proyecto, convenio, actividad, capacitacion] }
+        - name: estado
+          in: query
+          schema: { type: string, enum: [en_ejecucion, finalizado, suspendido] }
+        - name: docente_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: programa_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - $ref: '#/components/parameters/Ids'
+        - name: creado_desde
+          in: query
+          schema: { type: string, format: date }
+        - name: creado_hasta
+          in: query
+          schema: { type: string, format: date }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Iniciativa' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /iniciativas/{id}:
+    get:
+      tags: [Operación]
+      operationId: obtenerIniciativa
+      x-estado: implementado
+      summary: Iniciativa con su cronograma de semanas
+      parameters:
+        - $ref: '#/components/parameters/IdRuta'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datos, meta]
+                properties:
+                  datos: { $ref: '#/components/schemas/IniciativaDetalle' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /entregables:
+    get:
+      tags: [Seguimiento]
+      operationId: listarEntregables
+      x-estado: implementado
+      summary: Matriz de entregables calculada (docente × plantilla), incluidos los «no iniciado» virtuales
+      description: |
+        Misma lógica que el portal (`loadMatrixForDocentes` + `clasificarItem`): un ítem por docente y plantilla de su grupo del
+        semestre, exista o no un reporte guardado (`persistido`). Estados oficiales calculados a la fecha de Bogotá; excepciones
+        individuales de fecha aplicadas. Orden estable por (`docente_id`, `plantilla_id`); id compuesto `"docente:plantilla"`.
+        Sin enlaces, sin textos libres del docente ni del revisor. Semestre por omisión: el activo.
+        `estado=vencido` y `estado=pendiente` (requiere acción del docente y no vencido) son filtros calculados.
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: docente_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: grupo_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: programa_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: escuela_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: plantilla_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: estado
+          in: query
+          schema: { type: string, enum: [no_iniciado, borrador, enviado, observado, aprobado, vencido, pendiente] }
+        - name: semana
+          in: query
+          description: Semana de corte (como el selector del panel).
+          schema: { type: integer, minimum: 1, maximum: 53 }
+        - name: persistido
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Entregable' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /entregables/{id}:
+    get:
+      tags: [Seguimiento]
+      operationId: obtenerEntregable
+      x-estado: implementado
+      summary: Un ítem de la matriz por id compuesto "docente:plantilla"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[1-9]\d{0,9}:[1-9]\d{0,9}$', example: '153:42' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datos, meta]
+                properties:
+                  datos: { $ref: '#/components/schemas/Entregable' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /responsables:
+    get:
+      tags: [Operación]
+      operationId: listarResponsables
+      x-estado: implementado
+      summary: Asignaciones docente → analista/gestor/pasante con historial (vigentes y cerradas)
+      description: Orden por `id`. Sin `motivo` ni `motivo_cierre` (texto libre). 503 `esquema_pendiente` si la base no tiene la fase29.
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: tipo
+          in: query
+          schema: { type: string, enum: [analista, gestor, pasante] }
+        - name: vigente
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+        - name: docente_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: responsable_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Responsable' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /evidencias:
+    get:
+      tags: [Seguimiento]
+      operationId: listarEvidencias
+      x-estado: implementado
+      summary: Metadatos de las versiones de evidencias (sin enlaces)
+      description: |
+        Una fila por versión de enlace registrada (`entregable_evidencias`). **No** se exponen `url`, `url_clave`, `drive_id` ni
+        `titulo`: los archivos viven en el Drive de cada docente. Evidencias anteriores a esta tabla solo cuentan en
+        `entregables[].evidencias_registradas`.
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: docente_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: entregable_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: plantilla_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: estado
+          in: query
+          schema: { type: string, enum: [vigente, reemplazada, retirada] }
+        - name: tipo_enlace
+          in: query
+          schema: { type: string, enum: [drive_archivo, drive_carpeta, google_doc, google_hoja, google_presentacion, formulario, otro] }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/Evidencia' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /indicadores/semestre:
+    get:
+      tags: [Indicadores]
+      operationId: indicadoresSemestre
+      x-estado: implementado
+      summary: Indicadores del semestre IGUALES a /admin/seguimiento (calcularMetricas, avanceAcumulado, evolucionAcumulada)
+      description: |
+        Misma población (docentes con grupo del semestre), mismos filtros y misma semana de corte que el panel. Incluye el bloque
+        `alcance` con las limitaciones históricas (semestres sin calendario, grupos sin historial). Un único objeto.
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: docente_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: grupo_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: programa_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: escuela_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: semana
+          in: query
+          description: Semana de corte (como el selector del panel).
+          schema: { type: integer, minimum: 1, maximum: 53 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [datos, meta]
+                properties:
+                  datos: { $ref: '#/components/schemas/IndicadoresSemestre' }
+                  meta: { $ref: '#/components/schemas/Meta' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /indicadores/docentes:
+    get:
+      tags: [Indicadores]
+      operationId: indicadoresDocentes
+      x-estado: implementado
+      summary: Métricas y avance acumulado por docente (paginado por id de docente)
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: docente_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: grupo_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: programa_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: escuela_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: semana
+          in: query
+          description: Semana de corte (como el selector del panel).
+          schema: { type: integer, minimum: 1, maximum: 53 }
+        - $ref: '#/components/parameters/Limite'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/IndicadorDocente' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /indicadores/grupos:
+    get:
+      tags: [Indicadores]
+      operationId: indicadoresGrupos
+      x-estado: implementado
+      summary: Métricas por grupo del semestre (todos los grupos, con `activo`; una sola página)
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: programa_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: escuela_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/IndicadorGrupo' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+  /indicadores/responsables:
+    get:
+      tags: [Indicadores]
+      operationId: indicadoresResponsables
+      x-estado: implementado
+      summary: Resumen por responsable vigente (igual a por_responsable del panel), con la fila «sin responsable»
+      parameters:
+        - $ref: '#/components/parameters/Semestre'
+        - name: tipo
+          in: query
+          schema: { type: string, enum: [analista, gestor, pasante], default: analista }
+        - name: programa_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: escuela_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+        - name: grupo_id
+          in: query
+          schema: { $ref: '#/components/schemas/IdNumerico' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Pagina'
+                  - type: object
+                    properties:
+                      datos:
+                        type: array
+                        items: { $ref: '#/components/schemas/IndicadorResponsable' }
+        '400': { $ref: '#/components/responses/SolicitudInvalida' }
+        '401': { $ref: '#/components/responses/NoAutenticado' }
+        '403': { $ref: '#/components/responses/Prohibido' }
+        '404': { $ref: '#/components/responses/NoEncontrado' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503': { $ref: '#/components/responses/NoDisponible' }
+
+components:
+  securitySchemes:
+    oidc:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        ID token OIDC firmado con RS256 (Google por omisión, o un emisor de INTEGRACION_EMISORES), con `aud` igual a la audiencia del
+        entorno, de una identidad registrada como consumidor activo con `integracion_lectura_completa`.
+        Ej.: `gcloud auth print-identity-token --impersonate-service-account=<SA> --audiences=<URL> --include-email`.
+  parameters:
+    Semestre:
+      name: semestre
+      in: query
+      schema: { $ref: '#/components/schemas/CodigoSemestre' }
+    Limite:
+      name: limite
+      in: query
+      description: Elementos por página (1–1000; 200 por omisión).
+      schema: { type: integer, minimum: 1, maximum: 1000, default: 200 }
+    Cursor:
+      name: cursor
+      in: query
+      description: Valor opaco de `paginacion.siguiente_cursor`. Ligado al recurso y a los filtros.
+      schema: { type: string, maxLength: 512 }
+    Ids:
+      name: ids
+      in: query
+      description: Hasta 100 ids separados por coma.
+      schema: { type: string, example: '3,5,8' }
+    IdRuta:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[1-9]\d{0,9}$' }
+  responses:
+    SolicitudInvalida:
+      description: Parámetro desconocido, repetido o mal formado (filtro_invalido, semestre_invalido, cursor_invalido, limite_invalido, documento_invalido, documento_en_url)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    NoAutenticado:
+      description: Sin token, token inválido, vencido, de otra audiencia o del piloto
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: 'Bearer realm="proysocial-integraciones", error="invalid_token"' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    Prohibido:
+      description: Identidad no registrada, inactiva o sin integracion_lectura_completa (cliente_no_autorizado)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    NoEncontrado:
+      description: No encontrado
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    LimiteExcedido:
+      description: Demasiadas peticiones o peticiones simultáneas del consumidor
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    MetodoNoPermitido:
+      description: Método distinto de GET/HEAD, o POST fuera de /personas/buscar
+      headers:
+        Allow:
+          schema: { type: string, example: 'GET, HEAD' }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    DemasiadoGrande:
+      description: Cuerpo de la búsqueda mayor de 1 KB (solicitud_demasiado_grande)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    FormatoNoSoportado:
+      description: Cuerpo que no es application/json (formato_no_soportado)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+    NoDisponible:
+      description: Tiempo máximo de consulta, concurrencia global o permiso de base pendiente
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problema' }
+  schemas:
+    Id:
+      type: string
+      description: Identificador opaco (hoy un entero como texto).
+      example: '12'
+    IdNumerico:
+      type: integer
+      minimum: 1
+      maximum: 2147483647
+    CodigoSemestre:
+      type: string
+      pattern: '^\d{4}[AB]$'
+      example: '2026B'
+    Instante:
+      type: string
+      format: date-time
+      example: '2026-08-05T13:00:00Z'
+    Fecha:
+      type: string
+      format: date
+      example: '2026-08-03'
+    TipoDocumento:
+      type: string
+      enum: [CC, CE, TI, PA, PPT, PEP]
+    Rol:
+      type: string
+      enum: [admin, coordinacion, gestor, analista, pasante, docente]
+    Meta:
+      type: object
+      required: [version_contrato, entorno, generado_en, hoy, zona_horaria]
+      properties:
+        version_contrato: { type: string, example: 1.0.0 }
+        entorno: { type: string, enum: [sintetico, institucional] }
+        generado_en: { $ref: '#/components/schemas/Instante' }
+        hoy: { $ref: '#/components/schemas/Fecha' }
+        zona_horaria: { type: string, const: America/Bogota }
+        semestre: { $ref: '#/components/schemas/CodigoSemestre' }
+    Paginacion:
+      type: object
+      required: [limite, siguiente_cursor, hay_mas]
+      properties:
+        limite: { type: integer }
+        siguiente_cursor: { type: [string, 'null'] }
+        hay_mas: { type: boolean }
+    Pagina:
+      type: object
+      required: [datos, paginacion, meta]
+      properties:
+        datos: { type: array, items: {} }
+        paginacion: { $ref: '#/components/schemas/Paginacion' }
+        meta: { $ref: '#/components/schemas/Meta' }
+    Problema:
+      type: object
+      required: [type, title, status, codigo, correlacion_id]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        codigo:
+          type: string
+          enum: [filtro_invalido, semestre_invalido, cursor_invalido, limite_invalido, documento_invalido, documento_en_url, solicitud_demasiado_grande, no_autenticado, cliente_no_autorizado,
+                 no_encontrado, semestre_no_encontrado, metodo_no_permitido, formato_no_soportado, limite_excedido, esquema_pendiente,
+                 no_disponible, error_interno]
+        instance: { type: string }
+        correlacion_id: { type: string }
+    InfoServicio:
+      type: object
+      properties:
+        servicio: { type: string }
+        version_contrato: { type: string }
+        entorno: { type: string }
+        consumidor:
+          type: object
+          properties:
+            id: { type: string }
+            tipo: { type: string, enum: [servicio, persona] }
+        autorizacion: { type: string, const: integracion_lectura_completa }
+        semestre_activo: { type: [string, 'null'] }
+        esquema:
+          type: object
+          properties:
+            responsables: { type: boolean }
+            historial_grupos: { type: boolean }
+        limites: { type: object }
+        recursos_implementados: { type: array, items: { type: string } }
+    Ref:
+      type: [object, 'null']
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        nombre: { type: string }
+    Persona:
+      type: object
+      required: [id, nombre, apellido, nombre_completo, correo, tipo_documento, numero_documento, documento_registrado, rol, estado, semestres_asociados, creado_en]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        nombre: { type: string }
+        apellido: { type: string }
+        nombre_completo: { type: string }
+        correo: { type: string, format: email }
+        tipo_documento:
+          oneOf:
+            - $ref: '#/components/schemas/TipoDocumento'
+            - type: 'null'
+        numero_documento:
+          type: [string, 'null']
+          description: Completo, como texto normalizado. Conserva ceros iniciales. null si no está registrado.
+          example: '0099900123'
+        documento_registrado: { type: boolean }
+        rol: { $ref: '#/components/schemas/Rol' }
+        estado: { type: string, enum: [activo, inactivo] }
+        regional: { type: [string, 'null'] }
+        tipo_docente: { type: [string, 'null'], enum: [ANTIGUO, NUEVO, null] }
+        programa:
+          type: [object, 'null']
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            nombre: { type: string }
+            codigo: { type: [string, 'null'] }
+        escuela: { $ref: '#/components/schemas/Ref' }
+        grupo_vigente:
+          type: [object, 'null']
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            nombre: { type: string }
+            semestre: { $ref: '#/components/schemas/CodigoSemestre' }
+        semestres_asociados:
+          type: array
+          items: { $ref: '#/components/schemas/CodigoSemestre' }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+    PersonaDetalle:
+      allOf:
+        - $ref: '#/components/schemas/Persona'
+        - type: object
+          properties:
+            relaciones:
+              type: object
+              properties:
+                responsables:
+                  type: [array, 'null']
+                  items:
+                    type: object
+                    properties:
+                      id: { $ref: '#/components/schemas/Id' }
+                      tipo: { type: string, enum: [analista, gestor, pasante] }
+                      semestre: { $ref: '#/components/schemas/CodigoSemestre' }
+                      vigente: { type: boolean }
+                      inicio: { $ref: '#/components/schemas/Instante' }
+                      fin: { type: [string, 'null'], format: date-time }
+                      responsable:
+                        type: object
+                        properties:
+                          id: { $ref: '#/components/schemas/Id' }
+                          nombre_completo: { type: string }
+                          rol: { $ref: '#/components/schemas/Rol' }
+                docentes_asignados:
+                  type: [array, 'null']
+                  items:
+                    type: object
+                    properties:
+                      semestre: { $ref: '#/components/schemas/CodigoSemestre' }
+                      tipo: { type: string }
+                      vigentes: { type: integer }
+                      historicas: { type: integer }
+                asignaciones_grupo:
+                  type: [array, 'null']
+                  items:
+                    type: object
+                    properties:
+                      id: { $ref: '#/components/schemas/Id' }
+                      grupo: { type: object }
+                      vigente: { type: boolean }
+                      desde: { type: [string, 'null'] }
+                      hasta: { type: [string, 'null'] }
+                      origen: { type: [string, 'null'] }
+                      certeza: { type: [string, 'null'] }
+                iniciativas:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      id: { $ref: '#/components/schemas/Id' }
+                      titulo: { type: string }
+                      tipo: { type: [string, 'null'] }
+                      estado: { type: [string, 'null'] }
+                      rol: { type: string }
+    RespuestaPersonaDetalle:
+      type: object
+      required: [datos, meta]
+      properties:
+        datos: { $ref: '#/components/schemas/PersonaDetalle' }
+        meta: { $ref: '#/components/schemas/Meta' }
+    CalidadDocumentos:
+      type: object
+      properties:
+        personas: { type: integer }
+        con_documento: { type: integer }
+        sin_documento: { type: integer }
+        incompletos: { type: integer }
+        no_normalizados: { type: integer }
+        con_prefijo_ficticio_pruebas: { type: integer }
+        duplicados_tipo_numero:
+          type: object
+          properties:
+            grupos: { type: integer }
+            personas: { type: integer }
+        mismo_numero_con_distinto_tipo: { type: integer }
+        por_rol: { type: array, items: { type: object } }
+        por_tipo: { type: array, items: { type: object } }
+        llave_de_cruce: { type: string }
+        nota: { type: string }
+    Semestre:
+      type: object
+      properties:
+        codigo: { $ref: '#/components/schemas/CodigoSemestre' }
+        fecha_inicio: { type: [string, 'null'], format: date }
+        fecha_fin: { type: [string, 'null'], format: date }
+        numero_semanas: { type: [integer, 'null'] }
+        activo: { type: boolean }
+        estado: { type: string, enum: [futuro, en_curso, cerrado, sin_calendario] }
+        semana_actual: { type: [integer, 'null'] }
+        grupos: { type: integer }
+        grupos_activos: { type: integer }
+        docentes_grupo_vigente: { type: integer }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+    Escuela:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        nombre: { type: string }
+        codigo: { type: [string, 'null'] }
+        programas: { type: integer }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+    Programa:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        nombre: { type: string }
+        codigo: { type: [string, 'null'] }
+        escuela: { $ref: '#/components/schemas/Ref' }
+        personas: { type: integer }
+        docentes: { type: integer }
+        iniciativas: { type: integer }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+    Grupo:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        nombre: { type: string }
+        descripcion: { type: [string, 'null'] }
+        semestre: { $ref: '#/components/schemas/CodigoSemestre' }
+        tipo_docente: { type: [string, 'null'] }
+        horas_totales: { type: [number, 'null'] }
+        metas:
+          type: object
+          properties:
+            proyectos: { type: [integer, 'null'] }
+            actividades: { type: [integer, 'null'] }
+            convenios_nuevos: { type: [integer, 'null'] }
+            convenios_dinamizados: { type: [integer, 'null'] }
+        activo: { type: boolean }
+        docentes_vigentes: { type: integer }
+        plantillas: { type: integer }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+    Plantilla:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        grupo_id: { $ref: '#/components/schemas/Id' }
+        semestre: { type: [string, 'null'] }
+        numero: { type: integer }
+        categoria: { type: [string, 'null'] }
+        categoria_normalizada: { type: [string, 'null'] }
+        fase: { type: [string, 'null'] }
+        mes: { type: [string, 'null'] }
+        semana: { type: [integer, 'null'] }
+        entregable: { type: string }
+        descripcion_evidencia: { type: [string, 'null'] }
+        horas: { type: [number, 'null'] }
+        fecha_inicio: { type: [string, 'null'], format: date }
+        fecha_limite: { type: [string, 'null'], format: date }
+        requiere_evidencia: { type: boolean }
+        tipo_evidencia: { type: string, enum: [drive, formulario, enlace, ninguna] }
+    Iniciativa:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        titulo: { type: string }
+        descripcion: { type: [string, 'null'] }
+        tipo: { type: [string, 'null'], enum: [proyecto, convenio, actividad, capacitacion, null] }
+        estado: { type: [string, 'null'], enum: [en_ejecucion, finalizado, suspendido, null] }
+        programa: { $ref: '#/components/schemas/Ref' }
+        docente_responsable:
+          type: [object, 'null']
+          properties: { id: { $ref: '#/components/schemas/Id' }, nombre_completo: { type: [string, 'null'] } }
+        participantes:
+          type: array
+          items:
+            type: object
+            properties: { docente_id: { $ref: '#/components/schemas/Id' }, rol: { type: string } }
+        fecha_inicio: { type: [string, 'null'], format: date }
+        fecha_fin_estimada: { type: [string, 'null'], format: date }
+        fecha_fin_cronograma: { type: [string, 'null'], format: date }
+        semanas: { type: [integer, 'null'] }
+        horas_totales: { type: [number, 'null'] }
+        semanas_registradas: { type: integer }
+        reportes: { type: integer, description: Filas de proyecto_entregables en la iniciativa (de cualquier docente) }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+    IniciativaDetalle:
+      allOf:
+        - $ref: '#/components/schemas/Iniciativa'
+        - type: object
+          properties:
+            cronograma:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { $ref: '#/components/schemas/Id' }
+                  numero: { type: integer }
+                  fecha_inicio: { type: string, format: date }
+                  fecha_fin: { type: string, format: date }
+                  reportes: { type: integer }
+    Entregable:
+      type: object
+      properties:
+        id: { type: string, example: '153:42', description: '"docente_id:plantilla_id" (estable)' }
+        docente_id: { $ref: '#/components/schemas/Id' }
+        plantilla_id: { $ref: '#/components/schemas/Id' }
+        grupo_id: { $ref: '#/components/schemas/Id' }
+        semestre: { $ref: '#/components/schemas/CodigoSemestre' }
+        numero: { type: [integer, 'null'] }
+        categoria: { type: [string, 'null'] }
+        fase: { type: [string, 'null'] }
+        mes: { type: [string, 'null'] }
+        semana: { type: [integer, 'null'] }
+        entregable: { type: string }
+        descripcion_evidencia: { type: [string, 'null'], description: Texto de la plantilla (institucional), no del docente }
+        horas: { type: [number, 'null'] }
+        fecha_inicio: { type: [string, 'null'], format: date }
+        fecha_limite: { type: [string, 'null'], format: date, description: Con la excepción individual aplicada }
+        estado: { type: string, enum: [no_iniciado, borrador, enviado, observado, aprobado] }
+        persistido: { type: boolean, description: false = ítem virtual «no iniciado» sin fila en proyecto_entregables }
+        reporte_id: { type: [string, 'null'] }
+        reportado: { type: boolean }
+        aprobado: { type: boolean }
+        vencido: { type: boolean }
+        exigible: { type: boolean }
+        entrega_tardia: { type: boolean }
+        requiere_accion_docente: { type: boolean }
+        requiere_evidencia: { type: boolean }
+        tipo_evidencia: { type: [string, 'null'] }
+        evidencia_exenta: { type: [boolean, 'null'] }
+        evidencias_registradas: { type: integer, description: Número de enlaces guardados (los enlaces no se exponen) }
+        tiene_comentario_revision: { type: boolean, description: El texto del comentario no se expone }
+        num_envios: { type: [integer, 'null'] }
+        porcentaje_avance: { type: [number, 'null'] }
+        fecha_primer_envio: { type: [string, 'null'], format: date }
+        fecha_real_entrega: { type: [string, 'null'] }
+        fecha_cargue_evidencia: { type: [string, 'null'] }
+        aprobado_en: { type: [string, 'null'] }
+        revisado_en: { type: [string, 'null'] }
+        iniciativa:
+          type: object
+          properties:
+            id: { type: [string, 'null'] }
+            titulo: { type: [string, 'null'] }
+            tipo: { type: [string, 'null'] }
+            fuente: { type: [string, 'null'] }
+        excepcion_id: { type: [string, 'null'] }
+    Responsable:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        semestre: { $ref: '#/components/schemas/CodigoSemestre' }
+        tipo: { type: string, enum: [analista, gestor, pasante] }
+        vigente: { type: boolean }
+        inicio: { $ref: '#/components/schemas/Instante' }
+        fin: { type: [string, 'null'], format: date-time }
+        docente:
+          type: object
+          properties: { id: { $ref: '#/components/schemas/Id' }, nombre_completo: { type: [string, 'null'] } }
+        responsable:
+          type: object
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            nombre_completo: { type: [string, 'null'] }
+            rol: { type: string }
+            estado: { type: string }
+        asignado_por_id: { type: [string, 'null'] }
+        cerrado_por_id: { type: [string, 'null'] }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+        actualizado_en: { $ref: '#/components/schemas/Instante' }
+    Evidencia:
+      type: object
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        entregable_id: { $ref: '#/components/schemas/Id' }
+        docente_id: { type: [string, 'null'] }
+        proyecto_id: { type: [string, 'null'] }
+        plantilla_id: { type: [string, 'null'] }
+        semestre: { type: [string, 'null'] }
+        tipo_enlace: { type: string, enum: [drive_archivo, drive_carpeta, google_doc, google_hoja, google_presentacion, formulario, otro] }
+        estado: { type: string, enum: [vigente, reemplazada, retirada] }
+        envio_numero: { type: [integer, 'null'] }
+        creado_por_id: { type: [string, 'null'] }
+        creado_en: { $ref: '#/components/schemas/Instante' }
+        reemplazada_en: { type: [string, 'null'], format: date-time }
+    Metricas:
+      type: object
+      description: Salida de calcularMetricas (matrizService); porcentajes null cuando total = 0, como en el panel.
+      additionalProperties: true
+      properties:
+        total: { type: integer }
+        reportados: { type: integer }
+        aprobados: { type: integer }
+        enviados_pendientes_revision: { type: integer }
+        observados: { type: integer }
+        borradores: { type: integer }
+        no_iniciados: { type: integer }
+        vencidos: { type: integer }
+        exigibles: { type: integer }
+        pct_reportado: { type: [number, 'null'] }
+        pct_aprobado: { type: [number, 'null'] }
+        pct_esperado: { type: [number, 'null'] }
+        brecha: { type: [integer, 'null'] }
+        brecha_pct: { type: [number, 'null'] }
+        horas_programadas: { type: number }
+        horas_reportadas: { type: number }
+        horas_aprobadas: { type: number }
+        semaforo: { type: [string, 'null'] }
+    IndicadoresSemestre:
+      type: object
+      properties:
+        semestre:
+          type: object
+          properties:
+            codigo: { type: [string, 'null'] }
+            activo: { type: boolean }
+            origen: { type: string }
+            calendario: { type: [object, 'null'] }
+        filtros: { type: object }
+        docentes: { type: integer }
+        metricas: { $ref: '#/components/schemas/Metricas' }
+        avance_acumulado: { type: object, description: Salida de avanceAcumulado }
+        evolucion_acumulada: { type: array, items: { type: object }, description: Salida de evolucionAcumulada }
+        alcance: { type: object, description: Limitaciones históricas (construirAlcance), idénticas al panel }
+    IndicadorDocente:
+      type: object
+      properties:
+        docente:
+          type: object
+          properties: { id: { $ref: '#/components/schemas/Id' }, nombre_completo: { type: [string, 'null'] } }
+        grupo_id: { type: [string, 'null'] }
+        programa_id: { type: [string, 'null'] }
+        tipo_docente: { type: [string, 'null'] }
+        metricas: { $ref: '#/components/schemas/Metricas' }
+        avance_acumulado: { type: object }
+    IndicadorGrupo:
+      type: object
+      properties:
+        grupo:
+          type: object
+          properties: { id: { $ref: '#/components/schemas/Id' }, nombre: { type: string }, activo: { type: boolean } }
+        docentes: { type: integer }
+        metricas: { $ref: '#/components/schemas/Metricas' }
+    IndicadorResponsable:
+      type: object
+      properties:
+        responsable:
+          type: [object, 'null']
+          properties:
+            id: { $ref: '#/components/schemas/Id' }
+            nombre_completo: { type: [string, 'null'] }
+            estado: { type: string }
+        tipo: { type: string, enum: [analista, gestor, pasante] }
+        docentes: { type: integer }
+        iniciativas: { type: integer }
+        programados: { type: integer }
+        pendientes: { type: integer }
+        vencidos: { type: integer }
+        en_revision: { type: integer }
+        aprobados: { type: integer }
+        observados: { type: integer }
+        avance_real_pct: { type: [number, 'null'] }
+        avance_esperado_pct: { type: [number, 'null'] }
+        brecha_pp: { type: [number, 'null'] }

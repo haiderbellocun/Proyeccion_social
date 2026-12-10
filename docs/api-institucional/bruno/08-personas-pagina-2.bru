@@ -1,0 +1,26 @@
+meta {
+  name: 08 Personas página 2 (cursor)
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/personas?limite=2&cursor={{cursorPersonas}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("sin duplicados respecto de la página 1 y continúa el orden", function () {
+    if (!bru.getVar("cursorPersonas")) return;
+    expect(res.getStatus()).to.equal(200);
+    const previos = JSON.parse(bru.getVar("idsPagina1") || "[]");
+    const ids = res.getBody().datos.map((d) => d.id);
+    ids.forEach((id) => expect(previos).to.not.include(id));
+    if (ids.length && previos.length) expect(Number(ids[0])).to.be.above(Number(previos[previos.length - 1]));
+  });
+}

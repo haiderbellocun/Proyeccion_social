@@ -1,0 +1,6 @@
+{
+  "version": "1",
+  "name": "ProySocial API institucional v1",
+  "type": "collection",
+  "ignore": ["node_modules", ".git"]
+}

@@ -1,0 +1,26 @@
+meta {
+  name: 03 Token del piloto (401)
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/personas
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenPiloto}}
+}
+
+tests {
+  test("token de sesión o demo de los nueve perfiles rechazado", function () {
+    expect(res.getStatus()).to.equal(401);
+  });
+  test("problem+json con codigo y correlacion_id", function () {
+    expect(res.getHeader("content-type")).to.contain("application/problem+json");
+    expect(res.getBody().codigo).to.equal("no_autenticado");
+    expect(res.getBody().correlacion_id).to.be.a("string");
+  });
+}

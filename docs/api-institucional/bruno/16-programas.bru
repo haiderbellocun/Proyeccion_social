@@ -1,0 +1,22 @@
+meta {
+  name: 16 Programas
+  type: http
+  seq: 16
+}
+
+get {
+  url: {{baseUrl}}/programas?limite=1000
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("programas con escuela y conteos", function () {
+    expect(res.getStatus()).to.equal(200);
+    res.getBody().datos.forEach((p) => { expect(p.docentes).to.be.a("number"); expect(p).to.have.property("escuela"); });
+  });
+}

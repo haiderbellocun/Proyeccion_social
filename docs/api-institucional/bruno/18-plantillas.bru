@@ -1,0 +1,23 @@
+meta {
+  name: 18 Plantillas del grupo
+  type: http
+  seq: 18
+}
+
+get {
+  url: {{baseUrl}}/plantillas?grupo_id={{grupoId}}&limite=1000
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("plantillas con fechas calculadas y sin enlaces", function () {
+    if (!bru.getVar("grupoId")) return;
+    expect(res.getStatus()).to.equal(200);
+    res.getBody().datos.forEach((t) => { expect(t).to.not.have.property("enlace_referencia"); expect(["drive", "formulario", "enlace", "ninguna"]).to.include(t.tipo_evidencia); });
+  });
+}

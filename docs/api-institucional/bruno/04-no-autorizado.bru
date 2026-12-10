@@ -1,0 +1,26 @@
+meta {
+  name: 04 Identidad no registrada (403)
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/personas
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{tokenNoAutorizado}}
+}
+
+tests {
+  test("token válido de una identidad que no es consumidor autorizado", function () {
+    expect(res.getStatus()).to.equal(403);
+  });
+  test("problem+json con codigo y correlacion_id", function () {
+    expect(res.getHeader("content-type")).to.contain("application/problem+json");
+    expect(res.getBody().codigo).to.equal("cliente_no_autorizado");
+    expect(res.getBody().correlacion_id).to.be.a("string");
+  });
+}

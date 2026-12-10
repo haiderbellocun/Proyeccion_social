@@ -1,0 +1,19 @@
+meta {
+  name: 22 Documento en la URL (400, sin eco)
+  type: http
+  seq: 22
+}
+
+get {
+  url: {{baseUrl}}/personas?numero_documento=0099977123
+  body: none
+  auth: none
+}
+
+tests {
+  test("rechazado antes de autenticar", function () { expect(res.getStatus()).to.equal(400); });
+  test("codigo documento_en_url y sin repetir el número", function () {
+    expect(res.getBody().codigo).to.equal("documento_en_url");
+    expect(JSON.stringify(res.getBody())).to.not.contain("0099977123");
+  });
+}

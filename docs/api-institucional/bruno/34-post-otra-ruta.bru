@@ -1,0 +1,23 @@
+meta {
+  name: 34 POST fuera de /personas/buscar (405)
+  type: http
+  seq: 34
+}
+
+post {
+  url: {{baseUrl}}/entregables
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+body:json {
+  {}
+}
+
+tests {
+  test("la única operación POST es la búsqueda", function () { expect(res.getStatus()).to.equal(405); });
+}

@@ -1,0 +1,19 @@
+meta {
+  name: 15 Escuelas
+  type: http
+  seq: 15
+}
+
+get {
+  url: {{baseUrl}}/escuelas?limite=1000
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("escuelas", function () { expect(res.getStatus()).to.equal(200); expect(res.getBody().paginacion.hay_mas).to.equal(false); });
+}

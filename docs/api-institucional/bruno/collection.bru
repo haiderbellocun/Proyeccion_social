@@ -1,0 +1,9 @@
+docs {
+  Colección de contrato de la API institucional v1 (bloques 1 y 2 implementados y probados en local; NO desplegada).
+  - Ejecutar SOLO contra el servidor local (backend/scripts/integracion-local.js) o, cuando se autorice, contra el servicio sintético.
+  - Los tokens son variables SECRETAS del entorno: nunca se guardan en el repositorio.
+    token: ID token RS256 de un consumidor autorizado (integracion_lectura_completa).
+    tokenNoAutorizado: ID token válido de una identidad NO registrada; DEBE recibir 403.
+    tokenPiloto: token de sesión o demo del piloto (HS256); DEBE recibir 401.
+  - Orden: ejecutar la carpeta completa (bru run) para que se encadenen el cursor, el documento (que viaja en el CUERPO de POST /personas/buscar, nunca en la URL) y los ids.
+}

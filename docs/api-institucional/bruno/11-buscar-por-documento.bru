@@ -1,0 +1,33 @@
+meta {
+  name: 11 Buscar persona por documento (POST, número en el cuerpo)
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{baseUrl}}/personas/buscar
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+body:json {
+  { "tipo_documento": "{{tipoDocumento}}", "numero_documento": "{{numeroDocumento}}" }
+}
+
+tests {
+  test("la llave tipo + número devuelve la misma persona, con relaciones", function () {
+    if (!bru.getVar("numeroDocumento")) return;
+    expect(res.getStatus()).to.equal(200);
+    const d = res.getBody().datos;
+    expect(d.id).to.equal(bru.getVar("idConDocumento"));
+    expect(d.numero_documento).to.equal(bru.getVar("numeroDocumento"));
+    expect(d.relaciones).to.have.property("iniciativas");
+  });
+  test("el número no viaja en la URL", function () {
+    expect(req.getUrl()).to.not.contain(bru.getVar("numeroDocumento") || "§");
+  });
+}

@@ -1,0 +1,14 @@
+{
+  "name": "proysocial-api-institucional-herramientas",
+  "private": true,
+  "description": "Herramientas de desarrollo aisladas (no forman parte del backend): validación OpenAPI 3.1 y CLI de Bruno.",
+  "type": "module",
+  "scripts": {
+    "validar-openapi": "node validar-openapi.mjs ../openapi-v1.yaml",
+    "bruno": "bru run --env local"
+  },
+  "devDependencies": {
+    "@seriousme/openapi-schema-validator": "2.12.0",
+    "@usebruno/cli": "4.4.0"
+  }
+}

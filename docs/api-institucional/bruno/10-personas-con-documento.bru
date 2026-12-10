@@ -1,0 +1,28 @@
+meta {
+  name: 10 Personas con documento (para buscar)
+  type: http
+  seq: 10
+}
+
+get {
+  url: {{baseUrl}}/personas?con_documento=true&limite=1
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("primera persona con documento registrado", function () {
+    expect(res.getStatus()).to.equal(200);
+    const p = res.getBody().datos[0];
+    if (p) {
+      expect(p.numero_documento).to.be.a("string");
+      bru.setVar("tipoDocumento", p.tipo_documento);
+      bru.setVar("numeroDocumento", p.numero_documento);
+      bru.setVar("idConDocumento", p.id);
+    }
+  });
+}

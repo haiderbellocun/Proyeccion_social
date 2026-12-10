@@ -1,0 +1,31 @@
+meta {
+  name: 25 Entregables (matriz calculada) página 1
+  type: http
+  seq: 25
+}
+
+get {
+  url: {{baseUrl}}/entregables?limite=25
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  test("200 con meta", function () { expect(res.getStatus()).to.equal(200); expect(res.getBody().meta).to.have.property("version_contrato"); });
+  test("ítems con estado oficial, id compuesto y sin enlaces", function () {
+    const b = res.getBody();
+    b.datos.forEach((x) => {
+      expect(x.id).to.match(/^\d+:\d+$/);
+      expect(["no_iniciado", "borrador", "enviado", "observado", "aprobado"]).to.include(x.estado);
+      expect(x).to.not.have.property("url_evidencia");
+      expect(x).to.not.have.property("comentario_revision");
+    });
+    bru.setVar("idsEntregables1", JSON.stringify(b.datos.map((x) => x.id)));
+    bru.setVar("cursorEntregables", b.paginacion.siguiente_cursor || "");
+    if (b.datos[0]) bru.setVar("entregableId", b.datos[0].id);
+  });
+}

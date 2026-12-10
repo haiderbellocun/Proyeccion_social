@@ -1,0 +1,31 @@
+meta {
+  name: 05 Método no permitido (405)
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/personas
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+body:json {
+  { "nombre": "intento" }
+}
+
+tests {
+  test("solo lectura: POST rechazado con Allow", function () {
+    expect(res.getStatus()).to.equal(405);
+    expect(res.getHeader("allow")).to.equal("GET, HEAD");
+  });
+  test("problem+json con codigo y correlacion_id", function () {
+    expect(res.getHeader("content-type")).to.contain("application/problem+json");
+    expect(res.getBody().codigo).to.equal("metodo_no_permitido");
+    expect(res.getBody().correlacion_id).to.be.a("string");
+  });
+}

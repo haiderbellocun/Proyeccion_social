@@ -1,0 +1,35 @@
+meta {
+  name: 07 Personas página 1 (limite=2)
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{baseUrl}}/personas?limite=2
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+tests {
+  const b = res.getBody();
+  test("personas con documento como texto y orden por id; sin campos técnicos", function () {
+    expect(res.getStatus()).to.equal(200);
+    expect(b.datos.length).to.be.at.most(2);
+    const ids = b.datos.map((d) => Number(d.id));
+    expect([...ids].sort((x, y) => x - y)).to.deep.equal(ids);
+    b.datos.forEach((p) => {
+      expect(p).to.have.property("tipo_documento");
+      expect(p).to.have.property("numero_documento");
+      if (p.numero_documento !== null) expect(p.numero_documento).to.be.a("string");
+      expect(p.documento_registrado).to.equal(p.numero_documento !== null && p.tipo_documento !== null);
+      ["google_sub", "link_drive", "foto_url", "ultimo_acceso"].forEach((k) => expect(p).to.not.have.property(k));
+    });
+  });
+  bru.setVar("idsPagina1", JSON.stringify(b.datos.map((d) => d.id)));
+  bru.setVar("cursorPersonas", b.paginacion.siguiente_cursor || "");
+  bru.setVar("personaId", b.datos[0] ? b.datos[0].id : "1");
+}

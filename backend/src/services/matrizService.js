@@ -845,6 +845,7 @@ const SQL_MATRIZ = `
     AND ($1::int IS NULL OR u.id = $1)
     AND ($2::text IS NULL OR gm.semestre = $2)
     AND ($3::int IS NULL OR u.grupo_matriz_id = $3)
+    AND ($4::int[] IS NULL OR u.id = ANY($4::int[]))
 `;
 
 /** Ítems de matriz ya clasificados. */
@@ -954,9 +955,17 @@ export function itemParaApi(item) {
  * Matriz de uno o varios docentes: [{ docente, calendario, items }].
  * Un docente sin grupo devuelve items vacíos; sin semestre configurado, calendario null
  * (las fechas quedan sin definir y la API lo advierte; nunca se asume una fecha).
+ *
+ * `docenteIds` (opcional, aditivo): limita la carga a un LOTE de docentes en una sola consulta (paginación por lotes de la API institucional,
+ * sin N+1). Sin él, el comportamiento es idéntico al anterior. Un arreglo vacío no carga nada.
  */
-export async function loadMatrixForDocentes(db, { docenteId = null, semestre = null, grupoId = null, hoy = hoyBogota() } = {}) {
-  const { rows } = await db.query(SQL_MATRIZ, [docenteId, semestre, grupoId]);
+export async function loadMatrixForDocentes(db, { docenteId = null, semestre = null, grupoId = null, docenteIds = null, hoy = hoyBogota() } = {}) {
+  let ids = null;
+  if (docenteIds != null) {
+    ids = [...new Set([...docenteIds].map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (ids.length === 0) return [];
+  }
+  const { rows } = await db.query(SQL_MATRIZ, [docenteId, semestre, grupoId, ids]);
   const porDocente = new Map();
   for (const r of rows) {
     let entry = porDocente.get(r.docente_id);
