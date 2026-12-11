@@ -294,15 +294,17 @@ Revocación: `activo: false` (o retirar la entrada) y nueva versión del secreto
 | Token de otro entorno (audiencia distinta) | 401 | 405 | 404 |
 | Anónimo | 401 | 405 | 404 |
 
-Campos **nunca** expuestos (no forman parte del contrato y el usuario PostgreSQL no puede leerlos): `google_sub`, `foto_url`, `ultimo_acceso`, `link_drive`, tablas de notificaciones, correos salientes, `auditoria_eventos`, importaciones y `schema_migrations`. Enlaces de evidencias y JSON de eventos (`entregable_eventos.detalle`): fuera del bloque 1; requieren la revisión específica pedida antes de exponerse.
+Campos **nunca** expuestos (no forman parte del contrato y el usuario PostgreSQL no puede leerlos): `google_sub`, `foto_url`, `ultimo_acceso`, `link_drive`, `entregable_evidencias.url/url_clave/drive_id/titulo`, `docente_grupo_matriz.evidencia/motivo_cierre`, `docente_responsables.motivo/motivo_cierre`, toda `entregable_eventos` (incluido `detalle`), tablas de notificaciones, correos salientes, `auditoria_eventos`, importaciones y `schema_migrations`. Campos internos que el usuario lee para calcular la matriz igual que el panel, sin publicarlos: ver [api-institucional/PERMISOS_POSTGRESQL.md](api-institucional/PERMISOS_POSTGRESQL.md) §4.
 
 ### 5.3 PostgreSQL: usuario exclusivo de solo lectura (implementado como script, NO aplicado en GCP)
 
 Fuente única: `backend/scripts/integracion-grants.js` (`--imprimir` muestra el SQL; `--confirmar-base=<base> --aplicar` lo ejecuta). Otorga:
 
 - `CONNECT` a la base y `USAGE` en `public`.
-- `SELECT` en: semestres, escuelas, programas, grupos_matriz, plantilla_entregables, docente_entregable_excepciones, proyectos, proyecto_docentes, proyecto_semanas, proyecto_entregables, entregable_eventos, entregable_evidencias, docente_grupo_matriz, docente_responsables (las inexistentes se omiten).
-- `SELECT` **por columna** en `usuarios`: id, nombre, apellido, correo, rol, estado, programa_id, regional, tipo_docente, grupo_matriz_id, creado_en, **tipo_documento, numero_documento**.
+- `SELECT` de tabla en: semestres, escuelas, programas, grupos_matriz, plantilla_entregables, docente_entregable_excepciones, proyectos, proyecto_docentes, proyecto_semanas, proyecto_entregables (las inexistentes se omiten).
+- `SELECT` **por columna** en `usuarios` (id, nombre, apellido, correo, rol, estado, programa_id, regional, tipo_docente, grupo_matriz_id, creado_en, **tipo_documento, numero_documento**), `entregable_evidencias` (solo metadatos: sin url, url_clave, drive_id ni titulo), `docente_grupo_matriz` (sin evidencia ni motivo_cierre) y `docente_responsables` (sin motivo ni motivo_cierre).
+- **Sin acceso** a `entregable_eventos` (`/eventos` está fuera de v1).
+- Plan completo, revisión tabla por tabla y campos internos de la matriz: [api-institucional/PERMISOS_POSTGRESQL.md](api-institucional/PERMISOS_POSTGRESQL.md).
 - `ALTER ROLE … IN DATABASE … SET default_transaction_read_only = on`, `statement_timeout = '30s'`, `idle_in_transaction_session_timeout = '60s'`.
 - Antes de otorgar, `REVOKE ALL` sobre tablas, secuencias, esquema y base para ese rol. No crea usuarios ni contraseñas. En Cloud SQL el usuario se crea por SQL con `scripts/integracion-rol.js` (verificador SCRAM calculado en el cliente), **no** con `gcloud sql users create`, que concede `cloudsqlsuperuser` y haría fallar la verificación de arranque.
 
@@ -477,7 +479,7 @@ No se propone agregar `actualizado_en` a todas las tablas. El outbox lo hace inn
 | R7 | Incremental incorrecto (pérdida de cambios por orden de commit) | Media | Alto | Outbox ordenado por `txid` con horizonte `xmin` (§7.2) y pruebas de concurrencia |
 | R8 | Ids inestables en el entorno sintético | Alta | Bajo | `meta.entorno` y advertencia en el contrato |
 | R9 | Fuga o abuso de la credencial de Tecnología | Baja | Alto | Tokens de 1 h sin llaves, IAM en el borde, lista de clientes revocable y auditoría por cliente |
-| R10 | `entregable_eventos.detalle` contiene URLs y `drive_id` de evidencias | Alta | Medio | El serializador solo publica `envio_numero` y los ids de evidencia. Nunca publica `detalle` crudo. |
+| R10 | `entregable_eventos.detalle` contiene URLs y `drive_id` de evidencias | Alta | Medio | En v1 el usuario de integración no tiene ningún permiso sobre `entregable_eventos`. Si se implementa `/eventos`: serializador que solo publique `envio_numero` y los ids de evidencia, y GRANT por columna sin `detalle` ni `comentario`. Nunca publica `detalle` crudo. |
 
 ---
 

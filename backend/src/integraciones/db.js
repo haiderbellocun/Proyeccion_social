@@ -97,8 +97,11 @@ export async function verificarRolSoloLectura(pool, { entorno, baseEsperada, pre
   return { problemas, base: info.base, rol: info.rol };
 }
 
-/** ¿Existe una tabla del esquema public legible por el rol? (fase28/fase29 se aplican con compuerta). */
+/**
+ * ¿Existe una tabla del esquema public legible por el rol? (fase28/fase29 se aplican con compuerta). Cuenta tanto el SELECT de tabla como el
+ * SELECT por columna (docente_responsables y docente_grupo_matriz se otorgan por columna).
+ */
 export async function tablaLegible(pool, tabla) {
-  const r = await pool.query(`SELECT to_regclass($1) IS NOT NULL AND has_table_privilege(current_user, to_regclass($1), 'SELECT') AS ok`, [`public.${tabla}`]);
+  const r = await pool.query(`SELECT to_regclass($1) IS NOT NULL AND has_any_column_privilege(current_user, to_regclass($1), 'SELECT') AS ok`, [`public.${tabla}`]);
   return r.rows[0]?.ok === true;
 }

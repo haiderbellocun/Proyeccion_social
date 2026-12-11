@@ -25,7 +25,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { BASE_PROYSOCIAL_RE, PREFIJOS_SINTETICOS_POR_OMISION } from "../src/integraciones/config.js";
 import { verificarRolSoloLectura } from "../src/integraciones/db.js";
-import { aplicarGrantsIntegracion, revisarRol, sentenciasAjustesRol, sentenciasGrant, sentenciasRevocar } from "./integracion-grants.js";
+import { aplicarGrantsIntegracion, columnasFaltantes, revisarRol, sentenciasAjustesRol, sentenciasGrant, sentenciasRevocar } from "./integracion-grants.js";
 
 export const ROL_RE = /^proysocial_integracion[a-z0-9_]{0,40}$/;
 const CLAVE_RE = /^[A-Za-z0-9_\-+/=.~]{32,128}$/; // ASCII: SASLprep no la altera
@@ -208,6 +208,8 @@ async function cli() {
       const problemas = await revisarRol(c, rol);
       if (problemas.length) throw new Error(problemas.join(" "));
       const existentes = (await c.query("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).rows.map((x) => x.tablename);
+      const faltan = await columnasFaltantes(c, existentes);
+      if (faltan.length) throw new Error(`Faltan columnas ${faltan.join(", ")} (¿migraciones pendientes?).`);
       for (const s of sentenciasGrant({ rol, base, existentes, ajustesRol: false })) console.log(`  ${s};`);
       if (!aplicar) return console.log("Simulación: nada aplicado (use --aplicar).");
       const r = await otorgarPermisos(c, { rol });

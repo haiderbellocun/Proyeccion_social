@@ -155,7 +155,7 @@ gcloud secrets versions access latest --secret=%SECRET_PG% --project %PROJECT% |
 
 El primer comando es la simulación (muestra el plan sin secretos). Si el script avisa de otras bases a las que el rol podría conectarse por el `CONNECT` de `PUBLIC`, **no** se modifica ninguna: sin GRANT no puede leer sus tablas. Restringirlo es decisión del dueño de cada base.
 
-4b. Otorgar SELECT, como `proysocial_migrator` (dueño de las tablas):
+4b. Otorgar SELECT, como `proysocial_migrator` (dueño de las tablas). El plan exacto y su revisión están en [PERMISOS_POSTGRESQL.md](PERMISOS_POSTGRESQL.md): sin acceso a `entregable_eventos` y con permisos por columna en `usuarios`, `entregable_evidencias`, `docente_grupo_matriz` y `docente_responsables`. Comparar la simulación con el §2 de ese documento antes de `--aplicar`:
 
 ```bat
 set PGUSER=proysocial_migrator
@@ -171,7 +171,7 @@ gcloud secrets versions access latest --secret=%SECRET_PG% --project %PROJECT% |
 set PGPASSWORD=
 ```
 
-Esperado: `APTO: proysocial_integracion_piloto en proysocial_piloto es de solo lectura…`. Cerrar el proxy (ventana A) al terminar.
+Esperado: `APTO: proysocial_integracion_piloto en proysocial_piloto es de solo lectura…`. Ejecutar también la consulta de [PERMISOS_POSTGRESQL.md §6](PERMISOS_POSTGRESQL.md) (como `proysocial_migrator`): eventos, `url`, `drive_id` y `google_sub` en `false`; `estado` y `numero_documento` en `true`. Cerrar el proxy (ventana A) al terminar.
 
 ### Paso 5 — Lista de consumidores (secreto sin datos sensibles)
 

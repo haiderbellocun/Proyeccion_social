@@ -37,8 +37,8 @@ Convenciones:
 | `proyecto_docentes` | fase1 | Colaboradores de la iniciativa | `(proyecto_id, docente_id)` | Sí (dentro de la iniciativa) |
 | `proyecto_semanas` | fase1 | Semanas del cronograma de la iniciativa | `id` | No directamente (soporte) |
 | `proyecto_entregables` | fase1/3a/5/6/8/17/19/22/24/27 | Reporte del docente para un ítem o entregable de la iniciativa | `id`; único `(docente_id, plantilla_id)` (fase22, condicional) | Sí (dentro del ítem «entregable») |
-| `entregable_eventos` | fase22/26 | Historial de transiciones de estado | `id` BIGSERIAL | Sí («eventos») |
-| `entregable_evidencias` | fase26/27 | Versiones de enlaces de evidencia | `id` BIGSERIAL | ⏳ Solo metadatos; enlaces tras revisión |
+| `entregable_eventos` | fase22/26 | Historial de transiciones de estado | `id` BIGSERIAL | ⏳ Fuera de v1: el usuario de integración no tiene acceso |
+| `entregable_evidencias` | fase26/27 | Versiones de enlaces de evidencia | `id` BIGSERIAL | Solo metadatos (GRANT por columna sin `url`, `url_clave`, `drive_id`, `titulo`) |
 | `docente_grupo_matriz` | fase28 | Historial de asignación docente–grupo con vigencias | `id` BIGSERIAL | Sí («asignaciones de grupo») |
 | `docente_grupo_matriz_cambios` | fase28 | Registro inmutable de cambios de grupo | `id` | No en v1 (contiene motivo libre); evaluar en v1.x |
 | `docente_grupo_matriz_incidencias` | fase28 | Conflictos del backfill | `id` | No (operación interna) |

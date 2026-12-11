@@ -14,7 +14,7 @@ detalle), responsables, evidencias sin enlaces, los cuatro indicadores y errores
 4. Desde esta carpeta: `../herramientas/node_modules/.bin/bru run --env local-proysocial_test --env-var token=… --env-var tokenNoAutorizado=… --env-var tokenPiloto=…`
 5. Detener el lanzador. En Windows, si se detiene sin Ctrl+C, el rol temporal se elimina en el siguiente arranque.
 
-Última ejecución (2026-12-10, `@usebruno/cli` 4.4.0, base `proysocial_test`): 34 peticiones, 50/50 pruebas.
+Última ejecución (2026-12-11, `@usebruno/cli` 4.4.0, base `proysocial_test`, GRANT corregido por columna): 34 peticiones, 50/50 pruebas.
 
 Los tokens del lanzador local están firmados con una llave efímera que solo existe en memoria: no sirven en ningún otro servidor.
 Para el servicio en GCP (cuando se autorice) se usa un ID token real: ver `../GUIA_INGENIEROS_DATOS.md`.

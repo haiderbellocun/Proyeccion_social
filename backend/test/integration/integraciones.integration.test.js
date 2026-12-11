@@ -12,7 +12,7 @@ import { leerConfig } from "../../src/integraciones/config.js";
 import { crearPool, tablaLegible, verificarRolSoloLectura } from "../../src/integraciones/db.js";
 import { crearVerificador } from "../../src/integraciones/auth.js";
 import { crearApp } from "../../src/integraciones/app.js";
-import { aplicarGrantsIntegracion } from "../../scripts/integracion-grants.js";
+import { CAMPOS_INTERNOS_MATRIZ, COLUMNAS_EXCLUIDAS, COLUMNAS_LECTURA, TABLAS_LECTURA, aplicarGrantsIntegracion, sentenciasGrant } from "../../scripts/integracion-grants.js";
 import { hoyBogota, loadMatrixForDocentes, normalizarCalendario, semanaActual, sumarDias } from "../../src/services/matrizService.js";
 import { consultarSeguimiento } from "../../src/services/seguimientoService.js";
 import { AUDIENCIA_PRUEBA, crearEmisor, envPrueba } from "../integraciones/helpers/emisor.js";
@@ -20,6 +20,8 @@ import { AUDIENCIA_PRUEBA, crearEmisor, envPrueba } from "../integraciones/helpe
 const { Pool } = pkg;
 const skip = !(entornoPruebasOk() && process.env.PROYSOCIAL_TEST_AISLADA === "1") && "requiere base temporal (scripts/test-aislado.js)";
 const ROL = `proysocial_integ_itest_${process.pid}`;
+const ROL_ANTERIOR = `proysocial_integ_ant_${process.pid}`; // GRANT anterior (tabla completa), solo para comparar respuestas
+const ROL_TRANSICION = `proysocial_integ_tra_${process.pid}`; // GRANT anterior y luego el corregido: comprueba que el REVOKE limpia
 const CLAVE = crypto.randomBytes(18).toString("hex");
 const EXTRA = 257; // personas adicionales para recorrer muchas páginas
 
@@ -240,8 +242,10 @@ after(async () => {
   await lectura?.end().catch(() => {});
   await emisor?.cerrar();
   if (admin) {
-    await admin.query(`DROP OWNED BY ${ROL}`).catch(() => {});
-    await admin.query(`DROP ROLE IF EXISTS ${ROL}`).catch((e) => console.error(`No se pudo eliminar el rol temporal ${ROL}: ${e.message}`));
+    for (const r of [ROL, ROL_ANTERIOR, ROL_TRANSICION]) {
+      await admin.query(`DROP OWNED BY ${r}`).catch(() => {});
+      await admin.query(`DROP ROLE IF EXISTS ${r}`).catch((e) => console.error(`No se pudo eliminar el rol temporal ${r}: ${e.message}`));
+    }
     await admin.end();
   }
 });
@@ -881,4 +885,175 @@ test("loadMatrixForDocentes: el lote `docenteIds` es compatible (mismo resultado
   const uno = await loadMatrixForDocentes(admin, { docenteId: b2.dC[0], hoy });
   assert.deepEqual(uno, await loadMatrixForDocentes(admin, { docenteId: b2.dC[0], docenteIds: null, hoy }));
   assert.equal(uno[0].items.length, 6);
+});
+
+
+// ───────── Permisos mínimos: GRANT corregido antes de aplicarlo en Cloud SQL ─────────
+
+// GRANT tal como estaba antes de la corrección (tabla completa en entregable_eventos, entregable_evidencias, docente_grupo_matriz y
+// docente_responsables). Se reproduce aquí SOLO para comprobar que el corregido devuelve exactamente las mismas respuestas.
+const TABLAS_GRANT_ANTERIOR = [...TABLAS_LECTURA, "entregable_eventos", "entregable_evidencias", "docente_grupo_matriz", "docente_responsables"];
+async function grantAnterior(c, rol) {
+  await c.query(`GRANT CONNECT ON DATABASE ${process.env.PGDATABASE} TO ${rol}`);
+  await c.query(`GRANT USAGE ON SCHEMA public TO ${rol}`);
+  for (const t of TABLAS_GRANT_ANTERIOR) await c.query(`GRANT SELECT ON TABLE public.${t} TO ${rol}`);
+  await c.query(`GRANT SELECT (${COLUMNAS_LECTURA.usuarios.join(", ")}) ON TABLE public.usuarios TO ${rol}`);
+  await c.query(`ALTER ROLE ${rol} IN DATABASE ${process.env.PGDATABASE} SET default_transaction_read_only = on`);
+}
+const columnasDelGrant = (sentencias, tabla) => {
+  const linea = sentencias.find((x) => x.endsWith(`ON TABLE public."${tabla}" TO "proysocial_integracion_x"`));
+  return linea ? [...linea.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).filter((c) => c !== tabla && c !== "proysocial_integracion_x" && c !== "public") : null;
+};
+const DENEGADO = /permiso denegado|permission denied/i;
+
+test("plan corregido: sin entregable_eventos; evidencias, historial de grupos y responsables por columna, sin columnas excluidas", { skip }, () => {
+  const sentencias = sentenciasGrant({ rol: "proysocial_integracion_x", base: "proysocial_piloto" });
+  const sql = sentencias.join("\n");
+  assert.ok(!sql.includes("entregable_eventos"), "ningún permiso sobre entregable_eventos");
+  for (const t of Object.keys(COLUMNAS_LECTURA)) {
+    assert.ok(!sql.includes(`GRANT SELECT ON TABLE public."${t}"`), `${t} no se otorga completa`);
+    assert.deepEqual(columnasDelGrant(sentencias, t), COLUMNAS_LECTURA[t], `${t}: exactamente las columnas autorizadas`);
+    for (const c of COLUMNAS_EXCLUIDAS[t]) assert.ok(!COLUMNAS_LECTURA[t].includes(c), `${t}.${c} excluida`);
+  }
+  assert.ok(COLUMNAS_LECTURA.usuarios.includes("tipo_documento") && COLUMNAS_LECTURA.usuarios.includes("numero_documento"));
+  assert.ok(sql.includes("REVOKE ALL ON ALL TABLES IN SCHEMA public"));
+  assert.ok(!/GRANT (INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|ALL)\b/.test(sql));
+});
+
+test("PostgreSQL: el rol NO puede leer url, url_clave, drive_id ni titulo de evidencias, ni entregable_eventos, ni otras columnas excluidas", { skip }, async () => {
+  await admin.query(`INSERT INTO entregable_eventos (tipo, detalle) VALUES ('envio', '{"evidencias":[{"url":"https://drive.google.com/file/d/SINTETICO/view","drive_id":"SINTETICO"}]}'::jsonb)`);
+  for (const [tabla, columnas] of Object.entries(COLUMNAS_EXCLUIDAS)) {
+    for (const c of columnas) await assert.rejects(lectura.query(`SELECT ${c} FROM ${tabla} LIMIT 1`), DENEGADO, `${tabla}.${c} debe estar denegada`);
+    await assert.rejects(lectura.query(`SELECT * FROM ${tabla} LIMIT 1`), DENEGADO, `SELECT * en ${tabla} debe fallar`);
+  }
+  await assert.rejects(lectura.query("SELECT id FROM entregable_eventos LIMIT 1"), DENEGADO);
+  await assert.rejects(lectura.query("SELECT COUNT(*) FROM entregable_eventos"), DENEGADO);
+  await assert.rejects(lectura.query("SELECT detalle FROM entregable_eventos LIMIT 1"), DENEGADO);
+  const [p] = (await lectura.query(`SELECT has_any_column_privilege(current_user, 'entregable_eventos', 'SELECT') AS eventos,
+    has_column_privilege(current_user, 'entregable_evidencias', 'url', 'SELECT') AS url, has_column_privilege(current_user, 'entregable_evidencias', 'drive_id', 'SELECT') AS drive`)).rows;
+  assert.deepEqual(p, { eventos: false, url: false, drive: false });
+  assert.equal(await tablaLegible(lectura, "entregable_eventos"), false);
+});
+
+test("PostgreSQL: el rol SÍ lee los metadatos autorizados, el documento de usuarios y los campos internos de la matriz", { skip }, async () => {
+  for (const [tabla, columnas] of Object.entries(COLUMNAS_LECTURA)) {
+    const r = await lectura.query(`SELECT ${columnas.join(", ")} FROM ${tabla} ORDER BY 1 LIMIT 5`);
+    assert.deepEqual(r.fields.map((f) => f.name), columnas);
+  }
+  const ev = await lectura.query("SELECT id, tipo_enlace, estado, envio_numero FROM entregable_evidencias");
+  assert.ok(ev.rowCount > 0, "hay metadatos de evidencias sembrados y legibles");
+  assert.ok((await lectura.query("SELECT COUNT(*)::int n FROM usuarios WHERE numero_documento IS NOT NULL AND tipo_documento IS NOT NULL")).rows[0].n > 0);
+  for (const [tabla, campos] of Object.entries(CAMPOS_INTERNOS_MATRIZ)) await lectura.query(`SELECT ${Object.keys(campos).join(", ")} FROM ${tabla} LIMIT 1`);
+  assert.equal(await tablaLegible(lectura, "docente_responsables"), true, "permiso por columna cuenta como tabla legible");
+  assert.equal(await tablaLegible(lectura, "docente_grupo_matriz"), true);
+  const v = await verificarRolSoloLectura(lectura, { entorno: "sintetico", baseEsperada: process.env.PGDATABASE });
+  assert.deepEqual(v.problemas, []);
+});
+
+test("transición: reaplicar el GRANT corregido sobre un rol con el GRANT anterior retira el acceso a eventos y a las columnas excluidas", { skip }, async () => {
+  await admin.query(`CREATE ROLE ${ROL_TRANSICION} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE`);
+  await grantAnterior(admin, ROL_TRANSICION);
+  const priv = async () => (await admin.query(`SELECT has_table_privilege($1, 'entregable_eventos', 'SELECT') AS eventos,
+      has_column_privilege($1, 'entregable_evidencias', 'url', 'SELECT') AS url, has_column_privilege($1, 'docente_responsables', 'motivo', 'SELECT') AS motivo,
+      has_column_privilege($1, 'entregable_evidencias', 'estado', 'SELECT') AS estado`, [ROL_TRANSICION])).rows[0];
+  assert.deepEqual(await priv(), { eventos: true, url: true, motivo: true, estado: true });
+  await aplicarGrantsIntegracion(admin, { rol: ROL_TRANSICION });
+  assert.deepEqual(await priv(), { eventos: false, url: false, motivo: false, estado: true });
+});
+
+test("las 22 operaciones responden EXACTAMENTE igual con el GRANT anterior y con el corregido", { skip }, async () => {
+  const CLAVE_ANT = crypto.randomBytes(18).toString("hex");
+  await admin.query(`CREATE ROLE ${ROL_ANTERIOR} LOGIN PASSWORD '${CLAVE_ANT}' NOSUPERUSER NOCREATEDB NOCREATEROLE`);
+  await grantAnterior(admin, ROL_ANTERIOR);
+  const { config } = leerConfig(envPrueba(emisor, {
+    INTEGRACION_PGHOST: process.env.PGHOST || "localhost", INTEGRACION_PGPORT: process.env.PGPORT || "5432",
+    INTEGRACION_PGDATABASE: process.env.PGDATABASE, INTEGRACION_BASE_ESPERADA: process.env.PGDATABASE, INTEGRACION_PGUSER: ROL_ANTERIOR, INTEGRACION_PGPASSWORD: CLAVE_ANT,
+    INTEGRACION_PETICIONES_POR_MINUTO: "100000",
+  }));
+  const poolAnt = crearPool(config.db);
+  const esquemaAnt = { responsables: await tablaLegible(poolAnt, "docente_responsables"), historialGrupos: await tablaLegible(poolAnt, "docente_grupo_matriz") };
+  assert.deepEqual(esquemaAnt, { responsables: true, historialGrupos: true });
+  const appAnt = crearApp({ config, db: poolAnt, verificar: crearVerificador({ emisores: config.emisores, audiencias: config.audiencias }), esquema: esquemaAnt, registrar: () => {} });
+  const srvAnt = appAnt.listen(0, "127.0.0.1");
+  await new Promise((r) => srvAnt.once("listening", r));
+  const baseAnt = `http://127.0.0.1:${srvAnt.address().port}/integraciones/v1`;
+  const operaciones = new Set();
+  let comparadas = 0;
+  // Solo se ignora lo que cambia en CADA petición: la hora de generación y el id de correlación de los errores.
+  const normalizar = (c) => { if (c && typeof c === "object") { if (c.meta) delete c.meta.generado_en; delete c.correlacion_id; } return c; };
+  const pedir = async (b, metodo, ruta, cuerpo) => {
+    const r = await fetch(`${b}${ruta}`, { method: metodo, headers: { authorization: `Bearer ${token}`, ...(cuerpo ? { "content-type": "application/json" } : {}) }, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
+    return { status: r.status, cuerpo: normalizar(JSON.parse(await r.text())) };
+  };
+  const comparar = async (op, ruta, { metodo = "GET", cuerpo = null } = {}) => {
+    const [nuevo, anterior] = [await pedir(base, metodo, ruta, cuerpo), await pedir(baseAnt, metodo, ruta, cuerpo)];
+    assert.deepEqual(nuevo, anterior, `${metodo} ${ruta}: la respuesta cambió con el GRANT corregido`);
+    assert.notEqual(nuevo.status, 500, `${metodo} ${ruta}: error interno (¿falta un permiso?) ${JSON.stringify(nuevo.cuerpo)}`);
+    operaciones.add(op);
+    comparadas += 1;
+    return nuevo.cuerpo;
+  };
+  const recorrerAmbos = async (op, ruta, limite) => {
+    const todos = [];
+    let cursor = null;
+    do {
+      const sep = ruta.includes("?") ? "&" : "?";
+      const c = await comparar(op, `${ruta}${sep}limite=${limite}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      assert.ok(Array.isArray(c.datos), `${ruta}: ${JSON.stringify(c).slice(0, 300)}`);
+      todos.push(...c.datos);
+      cursor = c.paginacion.siguiente_cursor;
+    } while (cursor);
+    return todos;
+  };
+  try {
+    await comparar("meta", "/meta");
+    const semestres = (await recorrerAmbos("semestres", "/semestres", 1)).map((x) => x.codigo);
+    assert.ok(semestres.length >= 2);
+    for (const s of semestres) await comparar("semestres/{codigo}", `/semestres/${s}`);
+    await comparar("semestres/{codigo}", "/semestres/2099A");
+    const personas = await recorrerAmbos("personas", "/personas", 40);
+    for (const s of semestres) await recorrerAmbos("personas", `/personas?semestre=${s}`, 25);
+    await recorrerAmbos("personas", "/personas?rol=analista,gestor,pasante&con_documento=true", 3);
+    const muestra = [...personas.filter((x) => x.rol !== "docente"), ...personas.filter((x) => x.rol === "docente").slice(0, 25)];
+    for (const x of muestra) await comparar("personas/{id}", `/personas/${x.id}`);
+    await comparar("personas/{id}", "/personas/999999999");
+    for (const x of personas.filter((y) => y.numero_documento).slice(0, 8)) {
+      await comparar("personas/buscar", "/personas/buscar", { metodo: "POST", cuerpo: { tipo_documento: x.tipo_documento, numero_documento: x.numero_documento } });
+    }
+    await comparar("personas/buscar", "/personas/buscar", { metodo: "POST", cuerpo: { tipo_documento: "CC", numero_documento: "0099988877" } });
+    await comparar("calidad/documentos", "/calidad/documentos");
+    await recorrerAmbos("escuelas", "/escuelas", 1);
+    await recorrerAmbos("programas", "/programas", 2);
+    const grupos = await recorrerAmbos("grupos", "/grupos", 3);
+    for (const g of grupos) await comparar("grupos/{id}", `/grupos/${g.id}`);
+    await recorrerAmbos("plantillas", "/plantillas", 50);
+    for (const g of grupos.slice(0, 4)) await recorrerAmbos("plantillas", `/plantillas?grupo_id=${g.id}`, 5);
+    const iniciativas = await recorrerAmbos("iniciativas", "/iniciativas", 4);
+    for (const i of iniciativas) await comparar("iniciativas/{id}", `/iniciativas/${i.id}`);
+    for (const s of semestres) {
+      await recorrerAmbos("iniciativas", `/iniciativas?semestre=${s}`, 5);
+      const ent = await recorrerAmbos("entregables", `/entregables?semestre=${s}`, 1000);
+      for (const e of ent.slice(0, 12)) await comparar("entregables/{id}", `/entregables/${e.id}`);
+      if (ent[0]) await recorrerAmbos("entregables", `/entregables?semestre=${s}&docente_id=${ent[0].docente_id}`, 2); // cursores pequeños
+      for (const f of ["estado=vencido", "estado=aprobado", "persistido=true", "estado=pendiente"]) await recorrerAmbos("entregables", `/entregables?semestre=${s}&${f}`, 1000);
+      await recorrerAmbos("responsables", `/responsables?semestre=${s}`, 2);
+      await recorrerAmbos("evidencias", `/evidencias?semestre=${s}`, 2);
+      await comparar("indicadores/semestre", `/indicadores/semestre?semestre=${s}`);
+      await recorrerAmbos("indicadores/docentes", `/indicadores/docentes?semestre=${s}`, 1000);
+      await recorrerAmbos("indicadores/grupos", `/indicadores/grupos?semestre=${s}`, 2);
+      for (const t of ["analista", "gestor", "pasante"]) await recorrerAmbos("indicadores/responsables", `/indicadores/responsables?semestre=${s}&tipo=${t}`, 2);
+    }
+    await recorrerAmbos("responsables", "/responsables", 3);
+    await recorrerAmbos("responsables", "/responsables?vigente=true&tipo=analista", 2);
+    const evidencias = await recorrerAmbos("evidencias", "/evidencias", 2);
+    assert.ok(evidencias.length > 0);
+    for (const e of evidencias) for (const c of ["url", "url_clave", "drive_id", "titulo"]) assert.ok(!(c in e), `evidencias no expone ${c}`);
+    await recorrerAmbos("evidencias", "/evidencias?estado=vigente", 2);
+    await comparar("indicadores/semestre", "/indicadores/semestre");
+    assert.equal(operaciones.size, 22, `operaciones cubiertas: ${[...operaciones].sort().join(", ")}`);
+    assert.ok(comparadas > 150, `peticiones comparadas: ${comparadas}`);
+  } finally {
+    await new Promise((r) => srvAnt.close(r));
+    await poolAnt.end();
+  }
 });

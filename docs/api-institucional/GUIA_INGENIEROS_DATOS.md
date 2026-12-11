@@ -151,7 +151,7 @@ Todo se ejecuta en `backend/`, solo contra bases locales de prueba y con documen
 | Pruebas con PostgreSQL real y rol de solo lectura (base temporal desechable) | `npm run test:integraciones:db` |
 | Regresión del piloto | `npm test` · `npm run test:integration:aislada` · `npm run test:integration:protegidos` |
 | Servidor local para Bruno/Postman/Python | `node scripts/integracion-local.js` (crea un rol temporal en `proysocial_test`, imprime tokens de prueba de 1 h y elimina el rol al salir con Ctrl+C o en el siguiente arranque) |
-| Ver el GRANT de solo lectura | `node scripts/integracion-grants.js --rol=proysocial_integracion --imprimir` |
+| Ver el GRANT de solo lectura | `node scripts/integracion-grants.js --rol=proysocial_integracion --imprimir` (revisión y campos internos: [PERMISOS_POSTGRESQL.md](PERMISOS_POSTGRESQL.md)) |
 | Servidor local que imita a Google (cuenta lectora suplantada, renovación de tokens) | `node scripts/integracion-local.js --simular-google[=segundos]`; luego el cliente Python con `PROYSOCIAL_CREDENCIAL=comando` |
 | Pruebas del cliente Python | `cd docs/api-institucional/cliente-python && python -m unittest test_proysocial_datos.py` (e2e contra el servidor local: `PROYSOCIAL_E2E=1`) |
 | Usuario PostgreSQL de solo lectura (diagnóstico, crear, permisos, verificar, rotar, revocar, eliminar) | `node scripts/integracion-rol.js --accion=… --rol=… --confirmar-base=…` (simulación sin `--aplicar`; contraseña solo por stdin) |
@@ -200,7 +200,7 @@ El piloto (`proysocial-piloto`, su URL, sus nueve perfiles y su usuario de BD) y
 - Documentos fuera de URL, cursores, logs, errores y auditoría.
 - Paginación estable sin tope de volumen; límites operativos; errores problem+json.
 - Entrega para Datos: cliente Python sin dependencias (credenciales con renovación, paginación completa, descarga JSONL/CSV con manifiesto, búsqueda por documento sin URL), guía de inicio rápido, compatibilidad IAM/OIDC verificada, script seguro del usuario PostgreSQL y plan de despliegue.
-- Pruebas: 46 unitarias (10 de compatibilidad con tokens de Google), 39 con PostgreSQL (7 del usuario de solo lectura), 14 del cliente Python + extremo a extremo local (incluye igualdad con el panel y volumen de 30 000 ítems), OpenAPI 3.1 válido, Bruno CLI 34/34 peticiones y 50/50 pruebas. Regresión del piloto: 93 + 30 + 121.
+- Pruebas: 46 unitarias (10 de compatibilidad con tokens de Google), 44 con PostgreSQL (7 del usuario de solo lectura y 5 de permisos mínimos por columna, incluida la equivalencia de respuestas en las 22 operaciones), 14 del cliente Python + extremo a extremo local (incluye igualdad con el panel y volumen de 30 000 ítems), OpenAPI 3.1 válido, Bruno CLI 34/34 peticiones y 50/50 pruebas. Regresión del piloto: 93 + 30 + 121.
 
 ### PENDIENTE DE IMPLEMENTAR (fuera de v1)
 
