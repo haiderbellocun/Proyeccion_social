@@ -190,3 +190,7 @@ Escalamiento horizontal comprobado:
 5. Matriz objetivo de la fase 4 (§4): quién revisa preliminarmente, quién aprueba, quién observa y quién califica.
 6. Las iniciativas (`/admin/proyectos`, `/docentes/:id/iniciativas`) no pertenecen a un semestre: un perfil limitado ve las iniciativas de sus docentes asignados aunque hayan empezado en semestres anteriores.
 7. Las cantidades 1 / 3 / 3 / 6 son operativas: no se imponen en el código.
+
+## 11. Fase 4 (preaprobación): diseño, no efectivo
+
+La matriz de permisos con el flujo habilitado (pasante preaprueba, analista aprueba u observa preaprobados, solo el administrador técnico reabre) y su activación por bandera del backend están en `docs/FLUJO_PREAPROBACION.md` §3.4 y §4. **No cambia nada de esta matriz efectiva** hasta autorizar la migración `fase31` y activar el flujo. Las capacidades nuevas se evaluarán como `puede(rol, permiso) && flujoActivo`, para que el analista no pueda aprobar con el flujo apagado.

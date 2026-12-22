@@ -717,6 +717,76 @@ export function transicionReapertura(estadoActual, { motivo = "", destino = "env
   return { ok: true, estado: destino, evento: "reapertura" };
 }
 
+// ─────────── Fase 4 · Revisión preliminar (DISEÑO, sin conectar: la persistencia requiere migración autorizada) ───────────
+// Ver docs/FLUJO_PREAPROBACION.md. «preaprobado» NO es un valor nuevo de estado_revision: es la clasificación de un entregable
+// 'enviado' cuya revisión preliminar corresponde al envío vigente (misma fila, misma fuente de verdad). Un reenvío incrementa
+// num_envios y la invalida sin borrar el historial. Ninguna ruta usa todavía estas funciones.
+
+/** Clasificación de revisión: 'preaprobado' solo si la revisión preliminar es del envío vigente. */
+export function clasificarRevision(estado, { preaprobadoEnvio = null, envioActual = null } = {}) {
+  if (estado !== "enviado") return estado;
+  const pre = preaprobadoEnvio == null ? null : Number(preaprobadoEnvio);
+  const act = envioActual == null ? null : Number(envioActual);
+  return pre != null && act != null && pre === act ? "preaprobado" : "enviado";
+}
+
+const fallo = (codigo, error, http = 409) => ({ ok: false, codigo, error, http });
+
+/**
+ * Transición de revisión con el flujo de preaprobación. `clasificacion` = resultado de clasificarRevision.
+ * accion: 'preaprobar' | 'aprobar' | 'observar'. Con `flujo` deshabilitado se conserva exactamente transicionAdmin y la
+ * preaprobación no existe. Con el flujo habilitado no hay excepciones por rol (tampoco para el administrador técnico).
+ * `envioRevisado`: número de envío que el revisor tenía a la vista (control de concurrencia optimista).
+ * `observarSinPreliminar`: extensión pendiente de ratificación (devolver con observaciones desde la revisión preliminar); por defecto no.
+ */
+export function transicionRevision(clasificacion, accion, { flujo = false, comentario = "", envioRevisado = null, envioActual = null, observarSinPreliminar = false } = {}) {
+  if (!["preaprobar", "aprobar", "observar"].includes(accion)) return fallo("ACCION_INVALIDA", `Acción no soportada: ${accion}`, 400);
+  if (!flujo) {
+    if (accion === "preaprobar") return fallo("FLUJO_DESHABILITADO", "La revisión preliminar no está habilitada");
+    const t = transicionAdmin(clasificacion === "preaprobado" ? "enviado" : clasificacion, accion === "aprobar" ? "aprobado" : "observado", { comentario });
+    return t.ok ? { ...t, limpiarPreliminar: false } : { ...t, http: t.codigo === "COMENTARIO_REQUERIDO" || t.codigo === "ESTADO_INVALIDO" ? 400 : 409 };
+  }
+  if (accion === "observar" && !String(comentario).trim()) return fallo("COMENTARIO_REQUERIDO", "Debes ingresar un comentario para estado observado", 400);
+  if (clasificacion === "no_iniciado" || clasificacion === "borrador") return fallo("NO_ENVIADO", "El docente aún no ha enviado este entregable para revisión");
+  if (clasificacion === "aprobado") {
+    if (accion === "aprobar") return { ok: true, estado: "aprobado", evento: null, sinCambios: true, limpiarPreliminar: false };
+    return fallo("ESTADO_BLOQUEADO", "El reporte ya fue aprobado; usa el procedimiento de reapertura");
+  }
+  if (clasificacion === "observado") return fallo("ESTADO_INVALIDO", "El entregable está observado: el docente debe corregirlo y reenviarlo");
+  if (envioRevisado == null || envioActual == null || Number(envioRevisado) !== Number(envioActual)) {
+    return fallo("VERSION_DESACTUALIZADA", "La evidencia cambió desde que la abriste; vuelve a cargarla antes de decidir");
+  }
+  if (accion === "preaprobar") {
+    if (clasificacion === "preaprobado") return { ok: true, estado: "preaprobado", evento: null, sinCambios: true, limpiarPreliminar: false };
+    return { ok: true, estado: "preaprobado", evento: "preaprobacion", limpiarPreliminar: false };
+  }
+  if (accion === "aprobar") {
+    if (clasificacion !== "preaprobado") return fallo("PREAPROBACION_REQUERIDA", "La aprobación definitiva exige una revisión preliminar del envío vigente");
+    return { ok: true, estado: "aprobado", evento: "aprobacion", limpiarPreliminar: false };
+  }
+  // observar
+  if (clasificacion === "enviado" && !observarSinPreliminar) {
+    return fallo("PREAPROBACION_REQUERIDA", "Solo se devuelve con observaciones una evidencia preaprobada");
+  }
+  return { ok: true, estado: "observado", evento: "observacion", limpiarPreliminar: false };
+}
+
+/** Reapertura con el flujo habilitado: igual que transicionReapertura, pero la revisión preliminar anterior deja de valer. */
+export function transicionReaperturaRevision(estadoActual, opciones = {}, { flujo = false } = {}) {
+  const t = transicionReapertura(estadoActual, opciones);
+  return t.ok ? { ...t, limpiarPreliminar: Boolean(flujo) } : t;
+}
+
+/** Etiqueta para el docente, derivada (sin estados persistentes de presentación). */
+export function etiquetaRevisionDocente(clasificacion, { flujo = false } = {}) {
+  const base = {
+    no_iniciado: "Pendiente de envío", borrador: "Pendiente de envío", observado: "Observado", aprobado: "Aprobado",
+  };
+  if (base[clasificacion]) return base[clasificacion];
+  if (!flujo) return "Enviado";
+  return clasificacion === "preaprobado" ? "Preaprobado · en revisión definitiva" : "Enviado · en revisión preliminar";
+}
+
 // ───────────────────────── Iniciativas ─────────────────────────
 
 /** Iniciativas asignadas a varios docentes de una vez: Map(docenteId -> iniciativas[]). */
