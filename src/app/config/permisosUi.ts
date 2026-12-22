@@ -41,7 +41,16 @@ export function puedeAbrir(user: ConPermisos, ruta: string): boolean {
 export const ACCIONES = Object.freeze({
   notificarDocente: "sistema.administrar",
   decidirRevision: "revision.decidir",
+  /** Fase 3: observar es una capacidad propia (hoy, como aprobar, solo del administrador técnico). */
+  observarRevision: "revision.observar",
+  /** Reapertura de un aprobado: POST /admin/reportes-revision/:id/reabrir. */
+  reabrirEntregable: "revision.decidir",
   consultarHistorico: "seguimiento.historico",
+  /** Fase 3: ajuste individual (PUT …/excepcion) de un docente del alcance, en el semestre activo, auditado. */
+  modificarFechas: "fechas.modificar",
+  modificarEntregable: "entregables.modificar",
+  /** Restablecer la configuración del grupo (DELETE …/excepcion): sigue siendo solo del administrador técnico. */
+  restablecerAjuste: "sistema.administrar",
 });
 
 export const puedeHacer = (user: ConPermisos, accion: keyof typeof ACCIONES) => tiene(user, ACCIONES[accion]);

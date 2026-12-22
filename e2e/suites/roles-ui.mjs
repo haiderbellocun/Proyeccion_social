@@ -158,12 +158,23 @@ try {
   // ───────── Gestor y pasante ─────────
   await sesion(r.gestor); await p.ir(APP + "/admin"); await pausa(2500); await esperarCarga(p);
   ok("gestor: menú Seguimiento, Responsables y Revisión; ve a sus docentes (1 y 3)", JSON.stringify(await modulos(p)) === JSON.stringify(["Seguimiento", "Responsables", "Revisión"]) && JSON.stringify((await nombresTabla(p)).sort()).match(/Docente1.*Docente3/) != null, JSON.stringify(await nombresTabla(p)));
+  // Fase 3: el gestor ajusta fechas de SUS docentes (auditado); un aprobado requiere reapertura del administrador técnico; no ve «Reabrir».
+  const clicItem = (s) => E(p, `const r=[...document.querySelectorAll('.b2-g-item')].find(r=>/Entregable S${s}$/.test(r.querySelector('.b2-tt')?.getAttribute('title')||'')); if(!r) return false; r.click(); return true`);
+  await p.ir(APP + `/admin/docentes/${ctx.u.d1.id}/matriz`); await pausa(3000);
+  const s5 = await clicItem(5); await pausa(600);
+  ok("gestor: en la matriz de su docente ve «Crear excepción» y no «Reabrir»", s5 && await E(p, "const t=document.querySelector('.b2-insp')?.textContent||''; return /Crear excepción|Editar excepción/.test(t) && ![...document.querySelectorAll('.b2-insp .b2-btn')].some(b=>/Reabrir|Restablecer/.test(b.textContent))"));
+  const s1 = await clicItem(1); await pausa(600);
+  ok("gestor: un entregable aprobado no ofrece ajuste (requiere reapertura)", s1 && await E(p, "const t=document.querySelector('.b2-insp')?.textContent||''; return !/Crear excepción|Editar excepción/.test(t) && /reabrirlo primero/.test(t)"));
   await sesion(r.pas); await p.ir(APP + "/admin"); await pausa(2500); await esperarCarga(p);
-  ok("pasante: solo Seguimiento y solo su docente", JSON.stringify(await modulos(p)) === JSON.stringify(["Seguimiento"]) && JSON.stringify(await nombresTabla(p)).includes("Docente2") && (await nombresTabla(p)).length === 1, JSON.stringify(await nombresTabla(p)));
+  // Fase 3 (cambio intencional): el pasante también tiene Revisión, solo de consulta y solo de su docente.
+  ok("pasante: Seguimiento y Revisión, y solo su docente", JSON.stringify(await modulos(p)) === JSON.stringify(["Seguimiento", "Revisión"]) && JSON.stringify(await nombresTabla(p)).includes("Docente2") && (await nombresTabla(p)).length === 1, JSON.stringify([await modulos(p), await nombresTabla(p)]));
   await p.eval("document.querySelector('.b2-tabla-r')?.click(); true"); await pausa(1500);
   ok("pasante: sin identificación del docente", await E(p, "return !!document.querySelector('.b2-seg-det') && !/Identificación/.test(document.querySelector('.b2-seg-det').innerText)"));
-  await p.ir(APP + "/admin/revision"); await pausa(1500);
-  ok("pasante: Revisión → «sin acceso»", await E(p, "return /no tiene acceso a esta sección/.test(document.body.innerText)"));
+  await p.ir(APP + "/admin/revision"); await pausa(3000);
+  ok("pasante: la bandeja carga solo con su docente y sin «Todos los semestres»", await E(p, "return !/no tiene acceso/.test(document.body.innerText) && !/Docente1|Docente3/.test(document.body.innerText) && ![...document.querySelectorAll('#rv-sem option')].some(o=>/Todos los semestres/.test(o.textContent))"));
+  const abiertoPas = await E(p, "const f=document.querySelector('.b2-tabla-r[role=row], .b2-ml-i'); if(!f) return false; f.click(); return true");
+  if (abiertoPas) { await pausa(1500); ok("pasante: un pendiente se ve en «Solo consulta» (sin Aprobar ni Solicitar correcciones)", await E(p, "return /Solo consulta/.test(document.body.innerText) && ![...document.querySelectorAll('button')].some(b=>/^(Aprobar|Solicitar correcciones)/.test(b.textContent.trim()))")); }
+  else ok("pasante: hay reportes de su docente en la bandeja", false, "sin filas");
 
   // ───────── Administrador técnico ─────────
   await sesion(ctx.admin); await ir("/admin");

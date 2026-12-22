@@ -18,7 +18,8 @@ test("seis perfiles; el docente no tiene permisos administrativos y el admin té
     assert.ok(!puede(r, "seguimiento.historico"), r);
     assert.ok(!puede(r, "panel.global"), r);
   }
-  assert.ok(!puede("pasante", "revision.consultar"));
+  // Fase 3 (cambio intencional): el pasante consulta evidencias de su alcance (revisión preliminar futura), sin decidir.
+  assert.ok(puede("pasante", "revision.consultar") && !puede("pasante", "revision.decidir") && !puede("pasante", "revision.observar"));
   assert.ok(!puede("pasante", "documento.ver_parcial") && !puede("pasante", "documento.ver"));
   // Ningún permiso se concede a un rol inexistente.
   for (const roles of Object.values(PERMISOS)) for (const r of roles) assert.ok(ROLES.includes(r));

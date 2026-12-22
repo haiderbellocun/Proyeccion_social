@@ -380,8 +380,10 @@ export default function ReportReview() {
                   </select>
                   <label className="b2-label" htmlFor="rv-sem">Semestre</label>
                   <select id="rv-sem" className="b2-sel" value={selectedSemester} onChange={(e) => setSelectedSemester(e.target.value)}>
-                    <option value="Todos">Todos los semestres</option>
-                    {semesters.map((x) => <option key={x} value={x}>{etiquetaSemestre(semDetalle.get(x), x)}</option>)}
+                    {/* Fase 3: sin seguimiento histórico el servidor resuelve SIEMPRE el semestre activo; no se ofrece «Todos los semestres». */}
+                    {puedeHacer(readCurrentUser(), "consultarHistorico")
+                      ? <><option value="Todos">Todos los semestres</option>{semesters.map((x) => <option key={x} value={x}>{etiquetaSemestre(semDetalle.get(x), x)}</option>)}</>
+                      : <option value="Todos">{semesters[0] ? etiquetaSemestre(semDetalle.get(semesters[0]), semesters[0]) : "Semestre activo"}</option>}
                   </select>
                   <div className="b2-filtros-fechas">
                     <div><label className="b2-label" htmlFor="rv-d">Enviado desde</label><input id="rv-d" type="date" className="b2-input" value={desde} onChange={(e) => setDesde(e.target.value)} /></div>
@@ -533,7 +535,7 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
       ]} />
       <HistorialB2 ruta={`/admin/reportes-revision/${r.id}/historial`} clave={`${r.id}-${r.status}-${r.numEnvios}`} />
 
-      {r.status === "pending" && !puede(readCurrentUser(), "revision.decidir") ? (
+      {r.status === "pending" && !puedeHacer(readCurrentUser(), "decidirRevision") && !puedeHacer(readCurrentUser(), "observarRevision") ? (
         <div className="b2-decision">
           <p className="b2-decision-t">Solo consulta</p>
           <p className="b2-decision-n">Tu perfil puede ver este entregable y su historial, pero la decisión (aprobar u observar) corresponde a quien tenga esa atribución.</p>
@@ -544,9 +546,11 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
             <>
               <p className="b2-decision-t">Decisión</p>
               <div className="b2-acc-fila" style={{ marginTop: 10 }}>
-                <button type="button" className="b2-btn b2-btn-primary" onClick={() => setModo("approve")}>Aprobar…</button>
-                <button type="button" className="b2-btn" onClick={() => setModo("adjust")}>Solicitar correcciones…</button>
-                <button type="button" className="b2-btn" onClick={() => setModo("no_access")} title="El docente deberá compartir el enlace con coordinación y reenviar; no se pierde ningún dato">No tengo acceso…</button>
+                {puedeHacer(readCurrentUser(), "decidirRevision") && <button type="button" className="b2-btn b2-btn-primary" onClick={() => setModo("approve")}>Aprobar…</button>}
+                {puedeHacer(readCurrentUser(), "observarRevision") && <>
+                  <button type="button" className="b2-btn" onClick={() => setModo("adjust")}>Solicitar correcciones…</button>
+                  <button type="button" className="b2-btn" onClick={() => setModo("no_access")} title="El docente deberá compartir el enlace con coordinación y reenviar; no se pierde ningún dato">No tengo acceso…</button>
+                </>}
               </div>
             </>
           )}

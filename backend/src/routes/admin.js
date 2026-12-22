@@ -55,7 +55,7 @@ import {
   plantillasConHistorico,
 } from "../services/historicosService.js";
 import { evidenciasDeEntregables, historialDeEntregable } from "../services/evidenciaService.js";
-import { enAlcance, estadoEsquema } from "../services/permisos.js";
+import { autorizarRecurso, consultaHistorico, estadoEsquema, puede, semestreActivo } from "../services/permisos.js";
 import { auditar, documentoSegunPermiso, etiquetaRol, leerDocumento, traducirErrorUsuario, validarRol } from "../services/usuariosService.js";
 import { markNotificationsAsRead } from "../services/notificationService.js";
 import {
@@ -763,6 +763,9 @@ router.get("/reportes-revision", async (req, res) => {
   else add("COALESCE(e.estado_revision, 'enviado') = ?", estado);
   if (requestedReportId != null) add("e.id = ?", requestedReportId);
   if (idsAlcance(req)) add("u.id = ANY(?::int[])", idsAlcance(req));
+  // Fase 3 (SEG-3): sin seguimiento histórico, la bandeja es SIEMPRE la del semestre activo, también sin ?semestre= («Todos»).
+  // La guardia ya rechazó (403) cualquier otro semestre explícito; un reporte sin plantilla (sin semestre atribuible) no se expone.
+  if (!consultaHistorico(req.user?.rol)) add("g.semestre = ?", req.alcance?.semestre ?? "");
   if (docenteId != null) add("u.id = ?", docenteId);
   if (texto("docente")) add("TRIM(COALESCE(u.nombre, '') || ' ' || COALESCE(u.apellido, '')) = ?", texto("docente"));
   if (texto("programa")) add("prog.nombre = ?", texto("programa"));
@@ -898,13 +901,8 @@ router.get("/reportes-revision/:id/historial", async (req, res) => {
   const entregableId = Number(req.params.id);
   if (!Number.isInteger(entregableId) || entregableId <= 0) return res.status(400).json({ error: "id inválido" });
   try {
-    if (idsAlcance(req)) {
-      const dueno = (await pool.query(
-        `SELECT COALESCE(e.docente_id, p.docente_responsable_id) AS docente_id FROM proyecto_entregables e
-         JOIN proyecto_semanas s ON s.id = e.proyecto_semana_id JOIN proyectos p ON p.id = s.proyecto_id WHERE e.id = $1`, [entregableId]
-      )).rows[0];
-      if (!dueno || !enAlcance(req.alcance, dueno.docente_id)) return res.status(404).json({ error: "Reporte no encontrado" });
-    }
+    // Fase 3: el entregable se resuelve a su docente y semestre en la base (alcance + semestre autorizado); fuera de alcance, 404.
+    if (!(await autorizarRecurso(pool, req, "entregable", entregableId))) return res.status(404).json({ error: "Reporte no encontrado" });
     res.json(await historialDeEntregable(pool, entregableId));
   } catch (error) {
     responderError(res, error, "Error en GET /admin/reportes-revision/:id/historial");
@@ -925,7 +923,13 @@ router.put("/reportes-revision/:id", async (req, res) => {
       error: "estado_revision debe ser aprobado u observado",
     });
   }
+  // Fase 3: aprobar (revision.decidir, exigido por la guardia) y observar (revision.observar) son capacidades separadas.
+  // Hoy ambas son solo del administrador técnico; la máquina de estados no cambia.
+  if (estado_revision === "observado" && !puede(req.user?.rol, "revision.observar")) {
+    return res.status(403).json({ error: "No tienes permisos para esta acción", permiso: "revision.observar" });
+  }
   try {
+    if (!(await autorizarRecurso(pool, req, "entregable", entregableId))) return res.status(404).json({ error: "Reporte no encontrado" });
     const out = await aplicarRevisionAdmin(pool, {
       entregableId,
       estadoNuevo: estado_revision,
@@ -946,6 +950,7 @@ router.post("/reportes-revision/:id/reabrir", async (req, res) => {
   const { motivo, destino } = req.body || {};
   if (!entregableId) return res.status(400).json({ error: "id inválido" });
   try {
+    if (!(await autorizarRecurso(pool, req, "entregable", entregableId))) return res.status(404).json({ error: "Reporte no encontrado" });
     const out = await reabrirEntregable(pool, {
       entregableId,
       actorId: Number(req.user?.id),
@@ -2884,10 +2889,8 @@ router.get("/proyectos/:id/docentes", async (req, res) => {
 
   try {
     const ids = idsAlcance(req);
-    if (ids) {
-      const visible = await pool.query(`SELECT 1 FROM proyectos p WHERE p.id = $1 AND ($2::int[] IS NULL OR p.docente_responsable_id = ANY($2::int[]) OR EXISTS (SELECT 1 FROM proyecto_docentes pdx WHERE pdx.proyecto_id = p.id AND pdx.docente_id = ANY($2::int[])))`, [proyectoId, ids]);
-      if (visible.rowCount === 0) return res.status(404).json({ error: "Iniciativa no encontrada" });
-    }
+    // Fase 3: la iniciativa se resuelve a sus docentes (responsable y colaboradores) en la base antes de autorizar.
+    if (!(await autorizarRecurso(pool, req, "proyecto", proyectoId))) return res.status(404).json({ error: "Iniciativa no encontrada" });
     const result = await pool.query(
       `
       SELECT
@@ -4265,6 +4268,23 @@ router.put(
       return res.status(400).json({ error: "La iniciativa seleccionada no es válida" });
     }
 
+    // Fase 3: el recurso (docente + plantilla de su grupo) se resuelve en la base; fuera del alcance o de otro grupo → 404 sin revelarlo.
+    const rol = req.user?.rol;
+    const relacion = await autorizarRecurso(pool, req, "plantilla_docente", plantillaId, docenteId);
+    if (!relacion) {
+      return res.status(404).json({ error: "El entregable no pertenece al grupo matriz de este docente" });
+    }
+    const esAdminTecnico = rol === "admin";
+    if (!esAdminTecnico) {
+      // Las modificaciones operativas (coordinación, gestor) solo valen en el semestre activo y exigen auditoría persistente (fase29).
+      if (relacion.semestre !== (await semestreActivo(pool))) {
+        return res.status(403).json({ error: "Solo se pueden ajustar entregables del semestre activo.", codigo: "SEMESTRE_NO_AUTORIZADO" });
+      }
+      if (!(await estadoEsquema(pool)).roles) {
+        return res.status(503).json({ error: "La auditoría de modificaciones aún no está disponible en esta base.", codigo: "AUDITORIA_NO_DISPONIBLE" });
+      }
+    }
+
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
@@ -4291,6 +4311,39 @@ router.put(
         });
       }
       const base = context.rows[0];
+
+      // Valores anteriores (para la auditoría y para no alterar en silencio un entregable aprobado).
+      const previo = (await client.query(
+        `SELECT entregable_override, descripcion_evidencia_override, enlace_referencia_override, proyecto_id,
+                to_char(fecha_inicio_override, 'YYYY-MM-DD') AS fecha_inicio_override, to_char(fecha_fin_override, 'YYYY-MM-DD') AS fecha_fin_override, motivo
+         FROM docente_entregable_excepciones WHERE docente_id = $1 AND plantilla_id = $2 FOR UPDATE`,
+        [docenteId, plantillaId]
+      )).rows[0] ?? null;
+      const nuevoValor = {
+        entregable_override: entregableOverride, descripcion_evidencia_override: descripcionOverride, enlace_referencia_override: enlaceOverride,
+        proyecto_id: proyectoId, fecha_inicio_override: fechaInicio ? toDateOnlyISO(fechaInicio) : null, fecha_fin_override: fechaFin ? toDateOnlyISO(fechaFin) : null,
+      };
+      const anterior = Object.fromEntries(Object.keys(nuevoValor).map((k) => [k, previo?.[k] == null ? null : k === "proyecto_id" ? Number(previo[k]) : String(previo[k])]));
+      const cambiados = Object.keys(nuevoValor).filter((k) => (anterior[k] ?? null) !== (nuevoValor[k] ?? null));
+      const cambiaFechas = cambiados.some((k) => k.startsWith("fecha_"));
+      const cambiaEntregable = cambiados.some((k) => !k.startsWith("fecha_"));
+      if (cambiaEntregable && !puede(rol, "entregables.modificar")) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({ error: "No tienes permisos para esta acción", permiso: "entregables.modificar" });
+      }
+      if (!esAdminTecnico) {
+        const aprobado = await client.query(
+          `SELECT 1 FROM proyecto_entregables WHERE docente_id = $1 AND plantilla_id = $2 AND estado_revision = 'aprobado' LIMIT 1`,
+          [docenteId, plantillaId]
+        );
+        if (aprobado.rowCount > 0) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            error: "El entregable ya está aprobado: ajustarlo cambiaría un resultado definitivo. Solicita primero su reapertura al administrador técnico.",
+            codigo: "ENTREGABLE_APROBADO",
+          });
+        }
+      }
       const effectiveStart = fechaInicio || toDateOnlyISO(base.fecha_inicio_base);
       const effectiveEnd = fechaFin || toDateOnlyISO(base.fecha_fin_base);
       if (effectiveStart && effectiveEnd && effectiveEnd < effectiveStart) {
@@ -4395,6 +4448,19 @@ router.put(
         );
       }
 
+      // Fase 3 · Auditoría en la MISMA transacción (auditoria_eventos, inmutable): si no se registra, no se guarda el ajuste.
+      await auditar(client, {
+        actorId: Number(req.user?.id) || null,
+        accion: "ajuste_individual.guardar",
+        entidad: "docente_entregable_excepcion",
+        entidadId: `${docenteId}:${plantillaId}`,
+        detalle: {
+          rol, docente_id: docenteId, plantilla_id: plantillaId, semestre: relacion.semestre, recurso: "docente_entregable_excepciones",
+          tipo: cambiaFechas && cambiaEntregable ? "fechas_y_entregable" : cambiaFechas ? "fechas" : cambiaEntregable ? "entregable" : "sin_cambios",
+          campos: cambiados, anterior: previo ? anterior : null, nuevo: nuevoValor, motivo, motivo_anterior: previo?.motivo ?? null,
+        },
+      });
+
       await client.query("COMMIT");
       res.json({ excepcion: saved.rows[0] });
     } catch (error) {
@@ -4421,25 +4487,42 @@ router.delete(
     if (!Number.isInteger(docenteId) || !Number.isInteger(plantillaId)) {
       return res.status(400).json({ error: "Identificadores inválidos" });
     }
+    const client = await pool.connect();
     try {
-      const result = await pool.query(
+      await client.query("BEGIN");
+      const result = await client.query(
         `
         DELETE FROM docente_entregable_excepciones
         WHERE docente_id = $1 AND plantilla_id = $2
-        RETURNING id
+        RETURNING entregable_override, descripcion_evidencia_override, enlace_referencia_override, proyecto_id,
+                  to_char(fecha_inicio_override, 'YYYY-MM-DD') AS fecha_inicio_override, to_char(fecha_fin_override, 'YYYY-MM-DD') AS fecha_fin_override, motivo
         `,
         [docenteId, plantillaId]
       );
       if (result.rowCount === 0) {
+        await client.query("ROLLBACK");
         return res.status(404).json({ error: "La excepción no existe" });
       }
+      // Fase 3: el restablecimiento también queda auditado (valores anteriores), en la misma transacción.
+      const motivoRestablecer = String(req.body?.motivo ?? "").trim() || null;
+      await auditar(client, {
+        actorId: Number(req.user?.id) || null,
+        accion: "ajuste_individual.restablecer",
+        entidad: "docente_entregable_excepcion",
+        entidadId: `${docenteId}:${plantillaId}`,
+        detalle: { rol: req.user?.rol, docente_id: docenteId, plantilla_id: plantillaId, recurso: "docente_entregable_excepciones", anterior: result.rows[0], nuevo: null, motivo: motivoRestablecer },
+      });
+      await client.query("COMMIT");
       res.json({ ok: true });
     } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
       console.error(
         "Error en DELETE /admin/docentes/:docenteId/plantillas/:plantillaId/excepcion",
         error
       );
       res.status(500).json({ error: "Error interno" });
+    } finally {
+      client.release();
     }
   }
 );

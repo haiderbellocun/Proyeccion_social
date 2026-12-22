@@ -25,7 +25,8 @@ export const PERMISOS = Object.freeze({
   "seguimiento.consultar": todosAdm,
   "docentes.consultar": todosAdm,
   "iniciativas.consultar": todosAdm,
-  "revision.consultar": ["admin", "coordinacion", "gestor", "analista"],
+  // Fase 3: «consultar evidencias» también para el pasante (revisión preliminar futura), siempre con su alcance y solo el semestre activo.
+  "revision.consultar": ["admin", "coordinacion", "gestor", "analista", "pasante"],
   // Semestres anteriores: solo quienes hacen seguimiento histórico. Los demás consultan únicamente el semestre activo.
   "seguimiento.historico": ["admin", "coordinacion"],
   // Pantallas globales (Panel, Indicadores por grupo, Reportes y métricas, Avance consolidado): miden toda la institución.
@@ -36,8 +37,17 @@ export const PERMISOS = Object.freeze({
   // Documento de identidad: completo para quien gestiona usuarios y coordinación; enmascarado para gestor/analista de su alcance.
   "documento.ver": ["admin", "coordinacion"],
   "documento.ver_parcial": ["gestor", "analista"],
-  // Decisiones sobre entregables: sin cambios hasta que el área apruebe otra política.
+  // Decisiones sobre entregables: sin cambios hasta la fase 4 (preaprobación). Aprobar y observar son capacidades separadas para que la
+  // fase 4 pueda asignarlas por perfil sin tocar este mapa de rutas; hoy ambas siguen siendo solo del administrador técnico.
   "revision.decidir": ["admin"],
+  "revision.observar": ["admin"],
+  // Reservadas para la fase 4 (sin endpoint todavía): nadie las tiene. Ver docs/PERMISOS_Y_ALCANCE.md, «permisos objetivo».
+  "revision.preliminar": [],
+  "revision.calificar": [],
+  // Fase 3 · Modificaciones operativas de un docente (ajuste individual de fechas o del texto/iniciativa de un entregable), con su alcance,
+  // solo en el semestre activo, sin alterar aprobados y auditadas en entregable_eventos. Las plantillas globales siguen siendo del admin.
+  "fechas.modificar": ["admin", "coordinacion", "gestor"],
+  "entregables.modificar": ["admin", "coordinacion", "gestor"],
   // Exportaciones: hoy no existe ningún endpoint de exportación; la regla queda declarada para cuando exista.
   "reportes.exportar": ["admin", "coordinacion", "gestor", "analista"],
   // Operaciones del sistema
@@ -77,6 +87,9 @@ export const RUTAS_ADMIN = [
   R("GET", /^\/seguimiento\/docentes\/[^/]+$/, "seguimiento.consultar"),
   R("GET", /^\/docentes$/, "docentes.consultar"),
   R("GET", /^\/docentes\/[^/]+\/(perfil|matriz|matriz-stats|iniciativas)$/, "docentes.consultar"),
+  // Ajuste individual (excepción) de un entregable del docente. Si cambia texto o iniciativa, la ruta exige además entregables.modificar.
+  // Restablecer (DELETE) no se declara: sigue siendo solo del administrador técnico.
+  R("PUT", /^\/docentes\/[^/]+\/plantillas\/[^/]+\/excepcion$/, "fechas.modificar"),
   R("GET", /^\/reportes-revision$/, "revision.consultar"),
   R("GET", /^\/reportes-revision\/[^/]+\/historial$/, "revision.consultar"),
   R("PUT", /^\/reportes-revision\/[^/]+$/, "revision.decidir"),
@@ -123,7 +136,7 @@ export async function exigirEsquemaRoles(db) {
 }
 
 // ───────── Alcance de datos ─────────
-async function semestreActivo(db) {
+export async function semestreActivo(db) {
   const r = await db.query(`SELECT codigo FROM semestres WHERE activo = TRUE ORDER BY fecha_inicio DESC LIMIT 1`);
   return r.rows[0]?.codigo ?? null;
 }
@@ -146,6 +159,76 @@ export async function cargarAlcance(db, user, semestre = null) {
 
 export const enAlcance = (alcance, docenteId) => alcance.global || alcance.docentes.has(Number(docenteId));
 
+/** ¿El perfil consulta semestres anteriores? Los demás quedan limitados al semestre activo (req.alcance.semestre). */
+export const consultaHistorico = (rol) => puede(rol, "seguimiento.historico");
+
+// ───────── Autorización por RECURSO (fase 3, contra IDOR/BOLA) ─────────
+// Un identificador de entregable, evidencia o iniciativa se resuelve en PostgreSQL a su(s) docente(s) y a su semestre ANTES de autorizar.
+// No se confía en ningún docente_id, escuela o programa enviado por el cliente: la relación sale de la base.
+const SQL_RECURSO = Object.freeze({
+  entregable: `SELECT COALESCE(e.docente_id, p.docente_responsable_id) AS docente_id, g.semestre
+               FROM proyecto_entregables e
+               JOIN proyecto_semanas s ON s.id = e.proyecto_semana_id
+               JOIN proyectos p ON p.id = s.proyecto_id
+               LEFT JOIN plantilla_entregables t ON t.id = e.plantilla_id
+               LEFT JOIN grupos_matriz g ON g.id = t.grupo_id
+               WHERE e.id = $1`,
+  evidencia: `SELECT COALESCE(e.docente_id, p.docente_responsable_id) AS docente_id, g.semestre
+              FROM entregable_evidencias ev
+              JOIN proyecto_entregables e ON e.id = ev.entregable_id
+              JOIN proyecto_semanas s ON s.id = e.proyecto_semana_id
+              JOIN proyectos p ON p.id = s.proyecto_id
+              LEFT JOIN plantilla_entregables t ON t.id = e.plantilla_id
+              LEFT JOIN grupos_matriz g ON g.id = t.grupo_id
+              WHERE ev.id = $1`,
+  // Una iniciativa no pertenece a un semestre: su alcance es el de su responsable o el de cualquiera de sus docentes colaboradores.
+  proyecto: `SELECT p.docente_responsable_id AS docente_id, NULL::text AS semestre FROM proyectos p WHERE p.id = $1
+             UNION ALL
+             SELECT pd.docente_id, NULL::text FROM proyecto_docentes pd JOIN proyectos p ON p.id = pd.proyecto_id WHERE pd.proyecto_id = $1`,
+  // Ajuste individual: la plantilla debe ser del grupo actual del docente; el semestre es el de ese grupo.
+  plantilla_docente: `SELECT u.id AS docente_id, g.semestre
+                      FROM usuarios u
+                      JOIN plantilla_entregables t ON t.grupo_id = u.grupo_matriz_id
+                      JOIN grupos_matriz g ON g.id = t.grupo_id
+                      WHERE u.id = $2 AND u.rol = 'docente' AND t.id = $1`,
+});
+export const TIPOS_RECURSO = Object.freeze(Object.keys(SQL_RECURSO));
+
+/** Relación real de un recurso: { existe, docentes: number[], semestre: string|null }. */
+export async function relacionDeRecurso(db, tipo, id, extra = null) {
+  const sql = SQL_RECURSO[tipo];
+  if (!sql) throw new Error(`tipo de recurso desconocido: ${tipo}`);
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) return { existe: false, docentes: [], semestre: null };
+  const params = tipo === "plantilla_docente" ? [n, Number(extra)] : [n];
+  const filas = (await db.query(sql, params)).rows;
+  const docentes = [...new Set(filas.map((f) => f.docente_id).filter((d) => d != null).map(Number))];
+  return { existe: filas.length > 0, docentes, semestre: filas.find((f) => f.semestre)?.semestre ?? null };
+}
+
+/**
+ * ¿Puede la sesión (req.user + req.alcance de guardiaAdmin) acceder al recurso? Reglas, en este orden:
+ *   1. el recurso existe;
+ *   2. alcance global (admin, coordinación) → sí, salvo un semestre anterior sin seguimiento.historico;
+ *   3. perfiles con alcance → algún docente del recurso está asignado de forma VIGENTE en el semestre activo, y el recurso es del semestre
+ *      activo (un entregable sin plantilla —sin semestre atribuible— no se expone a estos perfiles).
+ * Devuelve la relación (para auditar) o null. Quien llama responde 404, sin revelar si el recurso existe.
+ */
+export async function autorizarRecurso(db, req, tipo, id, extra = null) {
+  const rel = await relacionDeRecurso(db, tipo, id, extra);
+  if (!rel.existe) return null;
+  const rol = req.user?.rol;
+  if (!esAdministrativo(rol) || !req.alcance) return null;
+  const historico = consultaHistorico(rol);
+  if (!historico) {
+    const activo = req.alcance.semestre ?? (await semestreActivo(db));
+    const conSemestre = tipo !== "proyecto";
+    if (conSemestre && (!rel.semestre || rel.semestre !== activo)) return null;
+  }
+  if (req.alcance.global) return rel;
+  return rel.docentes.some((d) => enAlcance(req.alcance, d)) ? rel : null;
+}
+
 /**
  * Guardia de /admin: rol administrativo + permiso del endpoint + reglas de alcance comunes a todas las rutas:
  *   · ?semestre= distinto del activo exige seguimiento.historico (403);
@@ -166,6 +249,8 @@ export function guardiaAdmin(db) {
         req.alcance = { global: true };
         return next();
       }
+      // Perfiles con alcance: SOLO el semestre activo. Un ?semestre= distinto (anterior, futuro, «todos», vacío de contenido o inválido)
+      // responde 403; sin el parámetro, cada ruta resuelve el semestre activo (req.alcance.semestre), nunca «todos los semestres».
       const semParam = typeof req.query.semestre === "string" ? req.query.semestre.trim().toUpperCase() : "";
       const activo = await semestreActivo(db);
       if (semParam && semParam !== activo && !puede(rol, "seguimiento.historico")) {

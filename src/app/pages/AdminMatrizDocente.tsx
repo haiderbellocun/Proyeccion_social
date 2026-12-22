@@ -2,6 +2,7 @@
 // La versión anterior (Tinta) se conserva en AdminMatrizDocenteTinta.tsx. Los datos, las excepciones y la reapertura
 // siguen usando exactamente los mismos endpoints y reglas; aquí solo cambia cómo se presentan.
 import { puede } from "../config/auth";
+import { puedeHacer } from "../config/permisosUi";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ArrowLeft, Pencil, RotateCcw } from "lucide-react";
@@ -377,29 +378,40 @@ export default function AdminMatrizDocente() {
     );
   }
 
-  /** Acciones administrativas del entregable (las mismas de antes): reapertura de aprobados y ajustes individuales. */
+  // Fase 3: cada acción se muestra según la capacidad efectiva del backend (la ocultación no es la seguridad: el servidor vuelve a exigirla).
+  const puedeReabrir = puedeHacer(currentUser, "reabrirEntregable");
+  const puedeAjustar = puedeHacer(currentUser, "modificarFechas");
+  const puedeRestablecer = puedeHacer(currentUser, "restablecerAjuste");
+  const esAdminTecnico = puede(currentUser, "sistema.administrar");
+
+  /** Acciones del entregable: reapertura de aprobados (admin técnico) y ajustes individuales (con fechas.modificar, auditados). */
   const renderAcciones = (e: ItemMatrizB2) => {
     const item = entregables.find((x) => x.id === e.id);
     if (!item) return null;
+    // Un aprobado solo lo ajusta el administrador técnico (el servidor responde 409 a los demás): se pide reapertura primero.
+    const ajustable = puedeAjustar && (esAdminTecnico || item.estado !== "aprobado");
     return (
       <div className="b2-acc-form">
         <h3>Acciones de coordinación</h3>
         <div className="b2-acc-fila">
-          {item.estado === "aprobado" && item.entregable_id != null && (
+          {puedeReabrir && item.estado === "aprobado" && item.entregable_id != null && (
             <button type="button" onClick={() => setReabrir({ item, motivo: "", destino: "enviado" })} className="b2-btn b2-btn-sm">
               <RotateCcw width={14} height={14} aria-hidden /> Reabrir
             </button>
           )}
-          <button type="button" onClick={() => openExceptionModal(item)} className="b2-btn b2-btn-sm b2-btn-primary">
-            <Pencil width={14} height={14} aria-hidden /> {item.tiene_excepcion ? "Editar excepción" : "Crear excepción"}
-          </button>
-          {item.tiene_excepcion && (
+          {ajustable && (
+            <button type="button" onClick={() => openExceptionModal(item)} className="b2-btn b2-btn-sm b2-btn-primary">
+              <Pencil width={14} height={14} aria-hidden /> {item.tiene_excepcion ? "Editar excepción" : "Crear excepción"}
+            </button>
+          )}
+          {puedeRestablecer && item.tiene_excepcion && (
             <button type="button" onClick={() => void removeException(item)} className="b2-btn b2-btn-sm">
               <RotateCcw width={14} height={14} aria-hidden /> Restablecer grupo
             </button>
           )}
         </div>
-        <p className="b2-sub" style={{ whiteSpace: "normal" }}>La aprobación u observación de entregables se hace en la pantalla de revisión.</p>
+        {puedeAjustar && !ajustable && <p className="b2-sub" style={{ whiteSpace: "normal" }}>Entregable aprobado: para ajustarlo, el administrador técnico debe reabrirlo primero.</p>}
+        <p className="b2-sub" style={{ whiteSpace: "normal" }}>La aprobación u observación de entregables se hace en la pantalla de revisión. Los ajustes quedan registrados en la auditoría.</p>
       </div>
     );
   };
@@ -437,7 +449,7 @@ export default function AdminMatrizDocente() {
         }
         perfil={perfilUi}
         // Excepciones, reapertura y demás escrituras: solo el administrador técnico (el servidor también lo exige).
-        renderAcciones={puede(currentUser, "sistema.administrar") ? renderAcciones : () => null}
+        renderAcciones={puedeAjustar || puedeReabrir ? renderAcciones : () => null}
         historialRuta={(i) => (i.entregable_id != null ? `/admin/reportes-revision/${i.entregable_id}/historial` : null)}
       />
 

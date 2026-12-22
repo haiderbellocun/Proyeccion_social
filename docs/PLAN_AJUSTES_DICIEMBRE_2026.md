@@ -4,7 +4,7 @@
 |---|---|
 | Diagnóstico | 22-dic-2026, sobre `integracion-bloque1-main` (HEAD `5502be8`) |
 | Rama de trabajo | `feat/ajustes-proysocial-diciembre-2026` (creada desde `integracion-bloque1-main` el 22-dic-2026) |
-| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 (indicadores) implementada y probada, sin commit** · REQ-01…REQ-09 documentados, sin implementar |
+| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 (permisos y alcance) implementada y probada, sin commit, pendiente de ratificación** · REQ-05 parcial (efectivo en fase 3, objetivo en fase 4); demás REQ sin implementar |
 | Alcance | Código y pruebas locales. Sin despliegue, sin GCP, sin Cloud SQL, sin bases remotas, sin datos reales |
 
 > **Fuente de los requerimientos.** REQ-01…REQ-09 provienen del resumen de requerimientos socializados el martes 15 de diciembre de 2026, suministrado por el responsable del proyecto. **No es un acta formal firmada**: cualquier criterio marcado «por confirmar» debe ratificarse antes de implementarse.
@@ -15,7 +15,7 @@
 
 | Elemento | Estado |
 |---|---|
-| Rama activa | `feat/ajustes-proysocial-diciembre-2026` (sin `push`). Fase 1: commit `3e67280`. Fase 2: cambios locales sin commit |
+| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: cambios locales sin commit |
 | Rama base | `integracion-bloque1-main` (`5502be8`), sincronizada con `origin` |
 | Stash | `stash@{0}` propuesta QA con invitaciones (descartada el 2-dic), intacta |
 | `gateway/` | **Excluida localmente** con `.git/info/exclude` (no con `.gitignore`, que es versionado). Ver 1.1 |
@@ -51,6 +51,8 @@ Todas locales. Las de integración usan PostgreSQL local (`localhost:5433`): `pr
 
 Las 6 fallas de las suites aisladas existen igual en `3e67280` (comprobado en un worktree temporal ya eliminado): dependen de la fecha (el semestre sintético «actual» empieza hoy − 35 días y se solapa con uno sembrado). `bloque1` exige `proysocial_test` y, ejecutada allí, falla igual en `3e67280` y en la fase 2 (9 de 19, mismas pruebas). Quedan como deuda de pruebas, no como regresión.
 
+**Fase 3** (sobre `f74d508`): `tsc` OK · build OK · backend unitarias **125/125** (+7) · API institucional 46/46 · integración protegida **156/156** (+19) · frontend **21/21** (+1) · **total 348** (ninguna eliminada ni omitida) · E2E `roles-ui` **57/57** (+3) · suites aisladas: las mismas 6 fallas preexistentes, 0 nuevas · `bloque1` en `proysocial_test`: las mismas 9 fallas preexistentes (comparadas por nombre). E2E `indicadores.mjs` sigue sin ejecutar (usa `proysocial_dev`). Detalle en `docs/PERMISOS_Y_ALCANCE.md`.
+
 `migrate.js --verificar` sobre la base local antigua `app_proyecion`: solo lectura, 0 aplicadas · 37 pendientes; antes y después `schema_migrations` no existe (no se creó). **No se aplicaron las 37 migraciones.**
 
 ## 3. Arquitectura actual (resumen del diagnóstico)
@@ -77,9 +79,9 @@ Las 6 fallas de las suites aisladas existen igual en `3e67280` (comprobado en un
 | P1-01 | Botones y enlaces que el backend rechaza (Importar matriz, mensaje al docente, atajos a Administración/Indicadores/Revisión, semestres históricos) | **Corregido** (§5.4) |
 | P1-02 | Limpieza de sesión incompleta (`proysocial:demo`, banderas en 401, `TOKEN_KEY` duplicado) | **Corregido** (§5.5) |
 | IND | Cálculos paralelos de indicadores (segunda fuente de verdad, §4.1) | **Resuelto en fase 2** (ver `docs/INDICADORES_CANONICOS.md`); fórmulas pendientes de ratificación |
-| SEG-1 | La guarda de alcance solo reconoce `/docentes/:id` y `/seguimiento/docentes/:id` (`permisos.js:175`) | Pendiente · obligatorio al crear endpoints de REQ-03/04/06 |
+| SEG-1 | La guarda de alcance solo reconoce `/docentes/:id` y `/seguimiento/docentes/:id` (`permisos.js:175`) | **Mitigado en fase 3**: autorización por recurso reutilizable (`autorizarRecurso`: entregable, evidencia, iniciativa, plantilla del docente) aplicada en los manejadores; todo endpoint nuevo de REQ-03/04/06 debe usarla |
 | SEG-2 | Sin límite de intentos en `/auth/google` ni en la API principal | Pendiente |
-| SEG-3 | Revisión con «Todos los semestres» (sin `?semestre=`): el backend devuelve también semestres anteriores a gestor/analista dentro de su alcance | Pendiente · decisión (no se cambió el backend) |
+| SEG-3 | Revisión con «Todos los semestres» (sin `?semestre=`): el backend devuelve también semestres anteriores a gestor/analista dentro de su alcance | **Corregido en fase 3** (backend fuerza el semestre activo; acceso directo por id a otro semestre → 404); pendiente de ratificación |
 | MANT | `admin.js` monolítico; 12 páginas `*Tinta.tsx` sin ruta; sin linter | Pendiente (fuera de alcance de esta fase) |
 
 ### 4.1 Cálculos paralelos de indicadores (fase 2)
@@ -183,8 +185,10 @@ Lógica nueva en `backend/scripts/migrador.js`; `migrate.js` conserva la lista o
 | Fórmulas de la fase 2 sin ratificar (semáforo sobre aprobaciones, ponderación, «No aplica») | Ratificación institucional **antes del despliegue** (`INDICADORES_CANONICOS.md` §8). Aviso a usuarios: más docentes en amarillo/rojo mientras haya cola de revisión |
 | Alias obsoletos `avance_real` / `porcentaje_real` (= reportado) en respuestas públicas | Se conservan por compatibilidad; retirar en un contrato v2 con aviso a los consumidores de la API |
 | Fallas preexistentes de las suites aisladas (dependientes de la fecha) | Fijar la fecha de las suites (`hoy` inyectable) en una tarea de mantenimiento |
-| SEG-1: endpoints nuevos con id de docente accesibles a roles con alcance | Para REQ-03/04/06: entrada en `RUTAS_ADMIN` + chequeo de alcance + prueba en `roles-responsables` |
-| SEG-3: «Todos los semestres» en Revisión devuelve historia a perfiles sin `seguimiento.historico` | Decidir si el backend debe limitar al semestre activo cuando no hay `?semestre=` (cambio de permisos: requiere autorización) |
+| SEG-1: endpoints nuevos con id de recurso accesibles a roles con alcance | Entrada en `RUTAS_ADMIN` + `autorizarRecurso` en el manejador + prueba en `autorizacion-alcance` |
+| Fase 3 efectiva solo con fase29 aplicada (roles, alcance y auditoría) | fase29/fase30 siguen como compuertas pendientes en remoto; aplicarlas solo con autorización |
+| Política de permisos de fase 3 sin ratificar (pasante en Revisión, gestor/coordinación ajustan fechas, solo semestre activo) | Ratificación institucional antes del despliegue (`PERMISOS_Y_ALCANCE.md` §10) |
+| Sin pantalla de consulta de auditoría | Vista de solo lectura para el administrador técnico en una fase posterior |
 | Ejecutor: el job de despliegue fallará (código 3) si se añade una migración detrás de compuertas pendientes | Es intencional; documentar en el procedimiento de despliegue y aplicar las compuertas autorizadas primero |
 | `readCurrentUser` convierte un rol desconocido en `docente` (`auth.ts`) | Bajo impacto (la autorización es del servidor); revisar en la fase de REQ-05 |
 | REQ-05/06 cambian el modelo de permisos y de estados | Requieren decisión institucional y migración con compuerta (§8) |
@@ -213,8 +217,11 @@ P0-01, P0-02, P0-03, P1-01, P1-02 (§5).
 ### Fase 2 — Unificación de indicadores ✔ (pendiente de commit y de ratificación)
 Motor puro `backend/src/services/indicadores.js` reutilizado por `matrizService` (fuente de verdad); contrato `indicadores` v1 en seguimiento, panel, métricas, avance consolidado, Administración › Docentes, perfiles, matriz, portal docente y API institucional; consolidados ponderados; semáforo sobre aprobaciones; semana y fecha de corte del backend (America/Bogota) en `/auth/me`; frontend solo formatea (`src/app/lib/indicadores.ts`). Sin migraciones, sin cambios de permisos ni del flujo de aprobación.
 
-### Fase 3 — Requerimientos del 15-dic (orden propuesto)
-1. **3A (permisos y flujo):** REQ-05, luego REQ-06. Cambian roles y estados y condicionan REQ-01/03/04.
+### Fase 3 — Permisos granulares, alcance y seguridad de autorización ✔ (pendiente de commit y de ratificación)
+Capacidades granulares en la matriz única (`revision.observar`, `revision.preliminar` y `revision.calificar` reservadas, `fechas.modificar`, `entregables.modificar`); pasante con consulta de evidencias; autorización por recurso contra IDOR/BOLA; SEG-3 corregido; ajustes individuales de gestor y coordinación auditados en `auditoria_eventos` dentro de la transacción; interfaz alineada con las capacidades efectivas. Aprobar, observar y reabrir siguen siendo solo del administrador técnico. Sin migraciones. Ver `docs/PERMISOS_Y_ALCANCE.md`.
+
+### Requerimientos del 15-dic pendientes (orden propuesto)
+1. **3A (permisos y flujo):** REQ-05 (efectivo en la fase 3; matriz objetivo pendiente), luego REQ-06 (fase 4: preaprobación). Cambian estados y condicionan REQ-01/03/04.
 2. **3B (calendario):** REQ-02. Afecta la matriz y todo cálculo por mes.
 3. **3C (vistas e informes):** REQ-01, REQ-08, REQ-03, REQ-04, sobre los indicadores unificados de la fase 2.
 4. **3D (datos):** REQ-07, luego REQ-09. Carga real con respaldo, ensayo y autorización.
@@ -312,6 +319,7 @@ Criterios comunes a todos:
 | Aceptación | Matriz rol × acción aprobada y reflejada en `permisos.js`; analista y pasante reciben 403 al intentar modificar fechas o entregables; la interfaz no ofrece acciones no permitidas |
 | Pruebas | `permisos.test.js`, `roles-responsables` (cada rol × cada escritura), `tests/frontend/permisos-ui.test.ts`, E2E `roles-ui` |
 | Fase | 3A |
+| Avance (22-dic, fase 3) | **Matriz efectiva implementada** (pasante consulta evidencias; gestor y coordinación ajustan fechas/entregables auditados; analista y pasante reciben 403 al modificar). Calificación y aprobación por analistas: **fase 4**, tras REQ-06. Ver `docs/PERMISOS_Y_ALCANCE.md` |
 
 #### REQ-06 · Flujo de preaprobación
 

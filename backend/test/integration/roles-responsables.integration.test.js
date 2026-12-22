@@ -103,7 +103,11 @@ test("C2. /auth/me entrega los permisos efectivos de cada perfil", { skip }, asy
   assert.equal(ana.rol_etiqueta, "Analista");
   assert.ok(ana.permisos.includes("seguimiento.consultar") && !ana.permisos.includes("responsables.asignar") && !ana.permisos.includes("seguimiento.historico"));
   const pas = await me(tok.pas);
-  assert.ok(!pas.permisos.includes("revision.consultar") && !pas.permisos.includes("documento.ver_parcial"));
+  // Fase 3 (cambio intencional): el pasante consulta evidencias (revision.consultar) de su alcance; no decide, no modifica ni ve documentos.
+  assert.ok(pas.permisos.includes("revision.consultar") && !pas.permisos.includes("documento.ver_parcial"));
+  for (const p of ["revision.decidir", "revision.observar", "fechas.modificar", "entregables.modificar", "responsables.consultar", "panel.global"]) {
+    assert.ok(!pas.permisos.includes(p), `pasante sin ${p}`);
+  }
   assert.deepEqual((await me(tok.d1)).permisos, []);
   assert.ok((await me(tok.admin)).permisos.includes("usuarios.gestionar"));
 });
@@ -222,14 +226,19 @@ test("C5. Analista: solo sus docentes; manipular ids, filtros o el semestre no e
   assert.equal(resp.data.puede_asignar, false);
 });
 
-test("C6. Gestor y pasante: alcance propio; el pasante no revisa ni ve responsables", { skip }, async () => {
+test("C6. Gestor y pasante: alcance propio; el pasante consulta evidencias de su alcance pero no decide ni ve responsables", { skip }, async () => {
   const g = await api(`/admin/seguimiento`, tok.gestor);
   assert.deepEqual(idsDe(g), [ctx.u.d1.id, ctx.u.d3.id].sort((a, b) => a - b));
   assert.equal((await api(`/admin/seguimiento?gestor_id=${ctx.r.gestor.id}`, tok.gestor)).status, 200);
   assert.equal((await api(`/admin/seguimiento/docentes/${ctx.u.d2.id}`, tok.gestor)).status, 404);
   const p = await api(`/admin/seguimiento`, tok.pas);
   assert.deepEqual(idsDe(p), [ctx.u.d2.id]);
-  assert.equal((await api(`/admin/reportes-revision`, tok.pas)).status, 403);
+  // Fase 3 (cambio intencional, docs/PERMISOS_Y_ALCANCE.md): antes 403. El pasante consulta las evidencias de SUS docentes del semestre
+  // activo para la futura revisión preliminar; aprobar u observar sigue siendo solo del administrador técnico.
+  const colaPas = await api(`/admin/reportes-revision?estado=todos&limit=100`, tok.pas);
+  assert.equal(colaPas.status, 200);
+  assert.ok(colaPas.data.reportes.length > 0 && colaPas.data.reportes.every((r) => r.docente_id === ctx.u.d2.id && r.semestre === SA), "solo d2 y solo el semestre activo");
+  assert.equal((await api(`/admin/reportes-revision/${colaPas.data.reportes[0].id}`, tok.pas, { method: "PUT", body: { estado_revision: "aprobado" } })).status, 403);
   assert.equal((await api(`/admin/responsables`, tok.pas)).status, 403);
   // Un perfil administrativo no entra al portal docente, y un docente no entra al administrativo.
   assert.equal((await api(`/docente/${ctx.u.d1.id}/matriz`, tok.anaA)).status, 403);
