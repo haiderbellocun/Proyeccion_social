@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { API_BASE, apiFetch as fetch } from "../config/api";
+import { puedeAbrir } from "../config/permisosUi";
+import { useCurrentUser } from "../hooks/useCurrentUser";
 import { notify } from "../lib/notify";
 import { formatDateOnly } from "../lib/date";
 import { etiquetaSemana, semaforoConfig, type Semaforo, type SemanaActual } from "../data/matrizConstants";
@@ -91,6 +93,7 @@ function Esqueleto({ filas = 4 }: { filas?: number }) {
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
+  const user = useCurrentUser();
   const { busqueda, setSemana, registrarRecarga } = useB2();
   const [data, setData] = useState<AdminDashboardPayload | null>(null);
   const [cargando, setCargando] = useState(true);
@@ -226,7 +229,7 @@ export default function AdminDashboard() {
               {subtitulo && <p className="b2-pg-s">{subtitulo}</p>}
             </div>
             <div className="b2-pg-acc">
-              <button type="button" className="b2-btn" onClick={() => navigate("/admin/importar-matriz")}><IImportar width={16} height={16} />Importar matriz</button>
+              {puedeAbrir(user, "/admin/importar-matriz") && <button type="button" className="b2-btn" onClick={() => navigate("/admin/importar-matriz")}><IImportar width={16} height={16} />Importar matriz</button>}
               <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate("/admin/revision")}><ICola width={16} height={16} />Revisar reportes</button>
             </div>
           </header>

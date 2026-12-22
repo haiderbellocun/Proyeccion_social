@@ -12,7 +12,8 @@ import { Dl, Estado, type Kind } from "../components/b2/ui";
 import { API_BASE, apiFetch as fetch } from "../config/api";
 import { useCurrentUser } from "../hooks/useCurrentUser";
 import { notify } from "../lib/notify";
-import { etiquetaSemestre, guardarSemestreConsulta, semestreInicial, type SemestreDetalle } from "../lib/semestreConsulta";
+import { etiquetaSemestre, guardarSemestreConsulta, leerSemestres, semestreInicial, semestresAutorizados, type SemestreDetalle } from "../lib/semestreConsulta";
+import { puedeAbrir, puedeHacer } from "../config/permisosUi";
 import { semaforoConfig, type Semaforo } from "../data/matrizConstants";
 import "../components/b2/b2-ana-avance.css";
 import "../components/b2/b2-seguimiento.css";
@@ -245,6 +246,7 @@ export default function AvanceConsolidado() {
   const user = useCurrentUser();
   // R3: cualquier perfil con seguimiento.consultar entra; el servidor limita los docentes a su alcance.
   const isAdmin = puede(user, "seguimiento.consultar");
+  const historico = puedeHacer(user, "consultarHistorico");
   const [params, setParams] = useSearchParams();
 
   const [semestre, setSemestre] = useState(() => params.get("semestre") ?? "");
@@ -332,11 +334,11 @@ export default function AvanceConsolidado() {
     (async () => {
       try {
         const r = await fetch(`${API_BASE}/admin/semestres`);
-        const j = await r.json();
-        const s: string[] = j.semestres || [];
-        const activeCode = String(j.activo?.codigo || "");
+        const { codigos, detalle, activo: activeCode } = leerSemestres(await r.json());
+        // Sin seguimiento histórico solo se ofrece el semestre activo: el servidor rechaza los demás (SEMESTRE_NO_AUTORIZADO).
+        const s = semestresAutorizados(codigos, activeCode, historico);
         setSemestresList(s);
-        setSemDetalle(new Map(((j.detalle ?? []) as SemestreDetalle[]).map((d) => [d.codigo, d])));
+        setSemDetalle(detalle);
         if (s.length) setSemestre((prev) => semestreInicial(s, activeCode, prev));
       } catch {
         setSemestresList([]);
@@ -344,7 +346,7 @@ export default function AvanceConsolidado() {
         setSemestresListos(true);
       }
     })();
-  }, [isAdmin]);
+  }, [isAdmin, historico]);
 
   useEffect(() => {
     if (!semestresListos) return;
@@ -582,7 +584,7 @@ export default function AvanceConsolidado() {
                             <span className="b2-sub">Semana {e.semana}{e.mes ? ` · ${e.mes}` : ""} · límite {fecha(e.fecha_fin)}{e.iniciativa ? ` · ${e.iniciativa.relacion === "demostrada" ? "" : "posible: "}${e.iniciativa.titulo}` : ""}</span>
                             {e.requiere_correccion && e.comentario_revision && <span className="b2-seg-obs">Observación: {e.comentario_revision}</span>}
                             <span className="b2-seg-e-acc">
-                              {e.entregable_id != null && <button type="button" className="b2-btn b2-btn-sm" onClick={() => navigate(`/admin/revision?reporte=${e.entregable_id}`)}>{e.estado === "enviado" ? "Revisar" : "Ver en revisión"}</button>}
+                              {e.entregable_id != null && puedeAbrir(user, "/admin/revision") && <button type="button" className="b2-btn b2-btn-sm" onClick={() => navigate(`/admin/revision?reporte=${e.entregable_id}`)}>{e.estado === "enviado" ? "Revisar" : "Ver en revisión"}</button>}
                               <button type="button" className="b2-btn b2-btn-sm b2-btn-ghost" onClick={() => irMatriz(dd.docente.id)}>Ver en su matriz</button>
                               {e.evidencias.slice(0, 2).map((u, i) => <a key={i} className="b2-link" href={u} target="_blank" rel="noopener noreferrer">Evidencia{e.evidencias.length > 1 ? ` ${i + 1}` : ""}</a>)}
                             </span>
@@ -596,9 +598,9 @@ export default function AvanceConsolidado() {
             )}
             <div className="b2-insp-acc">
               <button type="button" className="b2-btn b2-btn-primary" onClick={() => irMatriz(dd.docente.id)}>Abrir su matriz</button>
-              <button type="button" className="b2-btn" onClick={() => navigate("/admin/revision")}>Ir a la bandeja de revisión{dd.general.enviados_pendientes_revision > 0 ? ` (${dd.general.enviados_pendientes_revision} por revisar)` : ""}</button>
-              <button type="button" className="b2-btn" onClick={() => navigate("/admin/indicadores")}>Indicadores del grupo</button>
-              <button type="button" className="b2-btn" onClick={() => navigate("/admin/sistema?tab=proyectos")}>Ver iniciativas</button>
+              {puedeAbrir(user, "/admin/revision") && <button type="button" className="b2-btn" onClick={() => navigate("/admin/revision")}>Ir a la bandeja de revisión{dd.general.enviados_pendientes_revision > 0 ? ` (${dd.general.enviados_pendientes_revision} por revisar)` : ""}</button>}
+              {puedeAbrir(user, "/admin/indicadores") && <button type="button" className="b2-btn" onClick={() => navigate("/admin/indicadores")}>Indicadores del grupo</button>}
+              {puedeAbrir(user, "/admin/sistema") && <button type="button" className="b2-btn" onClick={() => navigate("/admin/sistema?tab=proyectos")}>Ver iniciativas</button>}
               <button type="button" className="b2-btn b2-btn-ghost" onClick={() => setSel(null)}>Cerrar</button>
             </div>
           </>
@@ -696,8 +698,8 @@ export default function AvanceConsolidado() {
         <div className="b2-fig" role="status">
           <div className="b2-adm-vacio-c">
             <strong>{hayFiltros ? "Ningún docente coincide con los filtros" : `El semestre ${data?.semestre.codigo ?? ""} no tiene docentes con grupo de matriz`}</strong>
-            <p>{hayFiltros ? "Prueba con otro grupo, semana o programa, o limpia los filtros." : "El seguimiento se calcula con la matriz de cada docente. Asigna docentes a un grupo en Administración → Tareas semanales."}</p>
-            {hayFiltros ? <button type="button" className="b2-btn" onClick={limpiar}>Limpiar filtros</button> : <button type="button" className="b2-btn" onClick={() => navigate("/admin/sistema?tab=tareas")}>Ir a Tareas semanales</button>}
+            <p>{hayFiltros ? "Prueba con otro grupo, semana o programa, o limpia los filtros." : `El seguimiento se calcula con la matriz de cada docente. ${puedeAbrir(user, "/admin/sistema") ? "Asigna" : "El administrador técnico asigna"} los docentes a un grupo en Administración → Tareas semanales.`}</p>
+            {hayFiltros ? <button type="button" className="b2-btn" onClick={limpiar}>Limpiar filtros</button> : puedeAbrir(user, "/admin/sistema") ? <button type="button" className="b2-btn" onClick={() => navigate("/admin/sistema?tab=tareas")}>Ir a Tareas semanales</button> : null}
           </div>
         </div>
       )}

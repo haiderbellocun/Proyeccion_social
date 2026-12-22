@@ -3,6 +3,7 @@
 // (evidencias, aprobaciones); importar dos veces el mismo archivo no duplica registros; todo en una transacción.
 import {
   detectarEstructura,
+  encabezadosDeFila,
   enlaceDeDescripcion,
   extraerFilas,
   filaPublica,
@@ -15,7 +16,6 @@ import {
   sugerirGrupo,
   validarYPlanificar,
 } from "./matrixImportService.js";
-import { indiceACol } from "./xlsxReader.js";
 import { ErrorNegocio, fechaDesdeColumnaDate, normalizarCalendario } from "./matrizService.js";
 import { cambiarGrupoTx } from "./asignacionDocenteService.js";
 
@@ -240,16 +240,6 @@ export function analizarArchivo(buffer, nombreArchivo) {
   };
 }
 
-/** Texto del encabezado de cada columna (para mostrar «Columna B — N°» en el mapeo). */
-function encabezadosDe(hoja, fila) {
-  const out = {};
-  if (!fila) return out;
-  for (const [col, c] of hoja.celdasDeFila(fila)) {
-    if (c.t === "s" && c.v.trim()) out[indiceACol(col)] = c.v.replace(/s+/g, " ").trim().slice(0, 40);
-  }
-  return out;
-}
-
 export function inspeccionarHoja(buffer, hoja_indice) {
   const { libro, hojas } = listarHojas(buffer);
   const info = hojas.find((h) => h.indice === Number(hoja_indice));
@@ -265,7 +255,7 @@ export function inspeccionarHoja(buffer, hoja_indice) {
     columnas_ignoradas: est.columnasIgnoradas,
     cabecera: { programa: cab.programa, regional: cab.regional, horas_ps: cab.horas_ps, datos_personales_detectados: cab.docente_detectado || cab.tiene_link_drive },
     sugerencia_grupo: sugerirGrupo(cab.titulo, cab.horas_ps),
-    encabezados: encabezadosDe(hoja, est.filaEncabezado),
+    encabezados: encabezadosDeFila(hoja, est.filaEncabezado),
     muestra: ex.filas.slice(0, 12).map((f) => ({ hoja_fila: f.hoja_fila, numero: f.numero, entregable: f.entregable, semana: f.semana, mes: f.mes, horas: f.horas, fecha_inicio: f.fecha_inicio, fecha_fin: f.fecha_fin })),
     total_filas_detectadas: ex.filas.length,
     filas_ignoradas_en_cola: ex.filasIgnoradasEnCola ?? 0,

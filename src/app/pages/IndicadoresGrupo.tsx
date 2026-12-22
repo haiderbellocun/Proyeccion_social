@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { API_BASE, apiFetch as fetch } from "../config/api";
+import { puedeAbrir } from "../config/permisosUi";
+import { useCurrentUser } from "../hooks/useCurrentUser";
 import { notify } from "../lib/notify";
 import { etiquetaSemestre, guardarSemestreConsulta, semestreInicial, type SemestreDetalle } from "../lib/semestreConsulta";
 import { AnaPagina, ApiladaH, Figura, FilasApiladas, n0, type Segmento } from "../components/b2/charts-b2";
@@ -63,6 +65,9 @@ function KpiStrip({ items }: { items: { k: string; v: React.ReactNode; sub?: Rea
 
 export default function IndicadoresGrupo() {
   const navigate = useNavigate();
+  const user = useCurrentUser();
+  // Administración (plantillas, grupos, semestres) es solo del administrador técnico: sin ese permiso no se ofrecen sus atajos.
+  const administra = puedeAbrir(user, "/admin/sistema");
   const [semestres, setSemestres] = useState<string[]>([]);
   const [semDetalle, setSemDetalle] = useState<Map<string, SemestreDetalle>>(new Map());
   const [semestre, setSemestre] = useState("");
@@ -198,7 +203,7 @@ export default function IndicadoresGrupo() {
   const sinSemestres = semestresListos && !errorSemestres && semestres.length === 0;
   const vacioTabla = hayFiltros
     ? <Vacio titulo="Ningún grupo coincide" accion={<button type="button" className="b2-btn b2-btn-sm" onClick={limpiar}>Limpiar filtros</button>}>Prueba con otro tipo o con otra búsqueda.</Vacio>
-    : <Vacio titulo="No hay grupos en este semestre" accion={<button type="button" className="b2-btn b2-btn-sm" onClick={() => navigate("/admin/sistema?tab=tareas")}>Crear grupos en Administración</button>}>Prueba con otro semestre o crea grupos desde la administración del sistema.</Vacio>;
+    : <Vacio titulo="No hay grupos en este semestre" accion={administra ? <button type="button" className="b2-btn b2-btn-sm" onClick={() => navigate("/admin/sistema?tab=tareas")}>Crear grupos en Administración</button> : undefined}>{administra ? "Prueba con otro semestre o crea grupos desde la administración del sistema." : "Prueba con otro semestre. Los grupos los crea el administrador técnico."}</Vacio>;
 
   return (
     <AnaPagina
@@ -231,16 +236,16 @@ export default function IndicadoresGrupo() {
             ["Entregables", n0(seleccionado.num_plantilla_entregables)],
           ]} />
           <div className="b2-insp-acc">
-            <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate(`/admin/sistema?tab=plantillas&semestre=${encodeURIComponent(seleccionado.semestre ?? semestre)}&grupo=${seleccionado.id}`)}>Ver plantillas y semanas</button>
+            {administra && <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate(`/admin/sistema?tab=plantillas&semestre=${encodeURIComponent(seleccionado.semestre ?? semestre)}&grupo=${seleccionado.id}`)}>Ver plantillas y semanas</button>}
             <button type="button" className="b2-btn" onClick={() => navigate(`/admin/avance?semestre=${encodeURIComponent(seleccionado.semestre ?? semestre)}&grupo=${seleccionado.id}`)}>Ver avance de sus docentes</button>
-            <button type="button" className="b2-btn" onClick={() => navigate("/admin/sistema?tab=tareas")}>Administrar grupo</button>
+            {administra && <button type="button" className="b2-btn" onClick={() => navigate("/admin/sistema?tab=tareas")}>Administrar grupo</button>}
             <button type="button" className="b2-btn b2-btn-ghost" onClick={() => setSel(null)}>Cerrar</button>
           </div>
         </div>
       )}
     >
       {errorSemestres && <ErrorCarga onReintentar={() => void cargarSemestres()}>No se pudieron cargar los semestres.</ErrorCarga>}
-      {sinSemestres && <Vacio titulo="No hay semestres configurados" accion={<button type="button" className="b2-btn b2-btn-sm" onClick={() => navigate("/admin/sistema?tab=semestres")}>Crear un semestre</button>}>Crea un semestre para ver los indicadores de sus grupos.</Vacio>}
+      {sinSemestres && <Vacio titulo="No hay semestres configurados" accion={administra ? <button type="button" className="b2-btn b2-btn-sm" onClick={() => navigate("/admin/sistema?tab=semestres")}>Crear un semestre</button> : undefined}>{administra ? "Crea un semestre para ver los indicadores de sus grupos." : "El administrador técnico debe crear un semestre para ver los indicadores de sus grupos."}</Vacio>}
       {error && <ErrorCarga onReintentar={() => void cargarGrupos()}>{error}</ErrorCarga>}
 
       {semestre && (

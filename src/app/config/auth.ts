@@ -161,12 +161,35 @@ export function saveSessionContext(user: CurrentUser, semester: CurrentSemester 
   }
 }
 
-export function clearSession() {
-  window.localStorage.removeItem(TOKEN_KEY);
-  window.localStorage.removeItem(USER_KEY);
-  window.localStorage.removeItem(SEMESTER_KEY);
-  window.localStorage.removeItem(DEV_KEY);
-  window.localStorage.removeItem(PRUEBAS_KEY);
+/**
+ * P1-02 · Claves de SESIÓN de ProySocial: identidad, contexto del usuario y marcas de acceso. Se borran al cerrar sesión, al cambiar de perfil
+ * y cuando el servidor rechaza la sesión, para que la persona siguiente no herede nada. NO incluye preferencias visuales sin datos de sesión
+ * («proysocial:sidebar-collapsed», «proysocial:b2-sidebar-open»), ni claves de otras aplicaciones: nunca se usa `clear()`.
+ * «proysocial:semestre-consulta» es el semestre elegido en el portal administrativo (lib/semestreConsulta.ts): es contexto del usuario anterior.
+ */
+export const CLAVES_SESION = Object.freeze({
+  local: [TOKEN_KEY, USER_KEY, SEMESTER_KEY, DEMO_KEY, DEV_KEY, PRUEBAS_KEY],
+  session: ["proysocial:semestre-consulta", DEMO_PASE_KEY],
+});
+
+type Borrable = Pick<Storage, "removeItem"> | null | undefined;
+
+/** Borra las claves de sesión de los almacenamientos dados. `conservarPaseDemo`: solo para «Cambiar de perfil» en la demostración con clave
+ *  (el pase temporal de la pestaña permite elegir otro perfil sin volver a escribirla; el servidor lo vence a los pocos minutos). */
+export function limpiarAlmacenamientoSesion(local: Borrable, sesion: Borrable, { conservarPaseDemo = false } = {}) {
+  const quitar = (s: Borrable, k: string) => {
+    try { s?.removeItem(k); } catch { /* almacenamiento bloqueado: nada que borrar */ }
+  };
+  for (const k of CLAVES_SESION.local) quitar(local, k);
+  for (const k of CLAVES_SESION.session) if (!(conservarPaseDemo && k === DEMO_PASE_KEY)) quitar(sesion, k);
+}
+
+const almacen = (tipo: "localStorage" | "sessionStorage"): Storage | null => {
+  try { return window[tipo]; } catch { return null; }
+};
+
+export function clearSession({ conservarPaseDemo = false }: { conservarPaseDemo?: boolean } = {}) {
+  limpiarAlmacenamientoSesion(almacen("localStorage"), almacen("sessionStorage"), { conservarPaseDemo });
   window.google?.accounts.id.disableAutoSelect();
 }
 

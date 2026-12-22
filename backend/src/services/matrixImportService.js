@@ -24,6 +24,23 @@ export const normalizar = (s) =>
 
 const limpiarTexto = (s) => String(s ?? "").replace(/[\t\r\n]+/g, " ").replace(/\s+/g, " ").trim();
 
+/** Etiqueta VISIBLE de un encabezado («Columna H — Descripción Evidencia Documental»): colapsa espacios, tabulaciones y saltos de línea,
+ *  conserva tildes, mayúsculas y cualquier letra (incluida la «s») y recorta a 40 caracteres. No interviene en la detección de columnas,
+ *  que usa `normalizar`. */
+export const etiquetaEncabezado = (s) => limpiarTexto(s).slice(0, 40);
+
+/** Etiquetas de los encabezados de una fila, por letra de columna (solo celdas de texto no vacías). */
+export function encabezadosDeFila(hoja, fila) {
+  const out = {};
+  if (!fila) return out;
+  for (const [col, c] of hoja.celdasDeFila(fila)) {
+    if (c.t !== "s") continue;
+    const etiqueta = etiquetaEncabezado(c.v);
+    if (etiqueta) out[indiceACol(col)] = etiqueta;
+  }
+  return out;
+}
+
 // ───────────── Lectura y estructura ─────────────
 
 export function sha256(buffer) {

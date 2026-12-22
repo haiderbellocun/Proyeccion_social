@@ -297,3 +297,34 @@ test("C8. Cambios de rol y de usuarios: solo el administrador técnico; no se de
   const aud = await q(`SELECT accion FROM auditoria_eventos WHERE actor_id = $1 AND accion = 'usuario.creado'`, [ctx.admin.id]);
   assert.ok(aud.length >= 1);
 });
+
+test("C9. P0-01 · /admin/semestres entrega CÓDIGOS (textos) y el filtro de semestre de la bandeja de revisión filtra de verdad en el servidor", { skip }, async () => {
+  // Contrato que consume la interfaz (src/app/lib/semestreConsulta.ts, leerSemestres).
+  const sem = await api(`/admin/semestres`, tok.coord);
+  assert.equal(sem.status, 200);
+  assert.ok(sem.data.semestres.every((s) => typeof s === "string"), "semestres es una lista de textos, no de objetos");
+  assert.ok(sem.data.semestres.includes(SA) && sem.data.semestres.includes(SP));
+  assert.ok(sem.data.detalle.every((d) => typeof d.codigo === "string" && typeof d.activo === "boolean"));
+  assert.equal(sem.data.activo.codigo, SA);
+  // Los perfiles sin histórico también leen la lista (la interfaz les ofrece solo el activo).
+  assert.equal((await api(`/admin/semestres`, tok.anaA)).status, 200);
+  // Coordinación (histórico): cada semestre devuelve SOLO sus reportes, y ambos tienen datos en el fixture.
+  const cola = async (t, s) => api(`/admin/reportes-revision?estado=todos&limit=100${s ? `&semestre=${s}` : ""}`, t);
+  const enSA = await cola(tok.coord, SA);
+  const enSP = await cola(tok.coord, SP);
+  const todos = await cola(tok.coord);
+  assert.equal(enSA.status, 200);
+  assert.ok(enSA.data.reportes.length > 0 && enSP.data.reportes.length > 0, "el fixture tiene reportes en ambos semestres");
+  assert.ok(enSA.data.reportes.every((r) => r.semestre === SA), "filtro SA");
+  assert.ok(enSP.data.reportes.every((r) => r.semestre === SP), "filtro SP");
+  assert.ok(enSP.data.reportes.some((r) => r.docente_id === ctx.u.d6.id), "el reporte del semestre anterior aparece al filtrarlo");
+  assert.ok(!enSA.data.reportes.some((r) => r.docente_id === ctx.u.d6.id));
+  assert.ok(enSA.data.pagination.total + enSP.data.pagination.total <= todos.data.pagination.total);
+  // Analista (sin histórico): el semestre activo sí; uno anterior, 403 con código explícito.
+  const anaSA = await cola(tok.anaA, SA);
+  assert.equal(anaSA.status, 200);
+  assert.ok(anaSA.data.reportes.every((r) => r.semestre === SA && r.docente_id === ctx.u.d1.id));
+  const anaSP = await cola(tok.anaA, SP);
+  assert.equal(anaSP.status, 403);
+  assert.equal(anaSP.data.codigo, "SEMESTRE_NO_AUTORIZADO");
+});

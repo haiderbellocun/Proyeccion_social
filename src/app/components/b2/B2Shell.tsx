@@ -351,8 +351,9 @@ function BandaDemo() {
   const navigate = useNavigate();
   const pruebas = isPruebasSession();
   if (!isDemoSession() && !pruebas) return null;
+  // Cambiar de perfil: se borra toda la sesión del perfil actual; solo se conserva el pase temporal de la demostración con clave.
   const salir = () => {
-    clearSession();
+    clearSession({ conservarPaseDemo: true });
     navigate("/", { replace: true });
   };
   if (pruebas) {

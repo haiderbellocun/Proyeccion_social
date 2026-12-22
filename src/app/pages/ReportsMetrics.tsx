@@ -3,6 +3,7 @@ import { etiquetaSemestre, guardarSemestreConsulta, leerSemestreConsulta, type S
 import { useNavigate } from "react-router";
 import { API_BASE, apiFetch as fetch } from "../config/api";
 import { useCurrentUser } from "../hooks/useCurrentUser";
+import { puedeAbrir } from "../config/permisosUi";
 import { notify } from "../lib/notify";
 import { semaforoConfig, type Semaforo } from "../data/matrizConstants";
 import { AnaPagina, ApiladaH, ColumnasAgrupadas, Figura, FilasBala, Indicadores, n0, pct, type Categoria } from "../components/b2/charts-b2";
@@ -310,7 +311,7 @@ export default function ReportsMetrics() {
         ["% esperado", grpSel.total_docentes > 0 ? pct(grpSel.porcentaje_esperado) : "—"],
       ]} />
       <div className="b2-insp-acc">
-        <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate(`/admin/sistema?tab=plantillas${grpSel.semestre ? `&semestre=${encodeURIComponent(grpSel.semestre)}` : ""}&grupo=${grpSel.grupo_id}`)}>Ver plantillas del grupo</button>
+        {puedeAbrir(session, "/admin/sistema") && <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate(`/admin/sistema?tab=plantillas${grpSel.semestre ? `&semestre=${encodeURIComponent(grpSel.semestre)}` : ""}&grupo=${grpSel.grupo_id}`)}>Ver plantillas del grupo</button>}
         <button type="button" className="b2-btn b2-btn-ghost" onClick={() => setSel(null)}>Cerrar</button>
       </div>
     </div>

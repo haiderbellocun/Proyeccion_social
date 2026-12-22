@@ -11,8 +11,10 @@ import { EnlacesB2, fechaCortaBogota, HistorialB2, VersionesAnteriores } from ".
 import { Dl, enControl, Estado, Inspector, Popover } from "../components/b2/ui";
 import { useMedia } from "../components/b2/matriz-util";
 import { API_BASE, apiFetch as fetch } from "../config/api";
+import { puedeHacer } from "../config/permisosUi";
 import { notify } from "../lib/notify";
 import { formatDateTimeBogota } from "../lib/date";
+import { etiquetaSemestre, leerSemestres, semestresAutorizados, type SemestreDetalle } from "../lib/semestreConsulta";
 import "@fontsource-variable/nunito-sans";
 import "../components/b2/b2.css";
 import "../components/b2/b2-matriz.css";
@@ -92,6 +94,7 @@ export default function ReportReview() {
   const [busqueda, setBusqueda] = useState("");
   const [busquedaAplicada, setBusquedaAplicada] = useState("");
   const [semesters, setSemesters] = useState<string[]>([]);
+  const [semDetalle, setSemDetalle] = useState<Map<string, SemestreDetalle>>(new Map());
   const [catalogSchools, setCatalogSchools] = useState<{ name: string; programs: { id: number; name: string; code: string; teachers: { id: number; fullName: string }[] }[] }[]>([]);
   const [loadingCatalogs, setLoadingCatalogs] = useState(false);
   const [page, setPage] = useState(1);
@@ -144,11 +147,13 @@ export default function ReportReview() {
   }, []);
   useEffect(() => { void loadMetricas(); }, [loadMetricas]);
   useEffect(() => {
+    // Contrato tipado de /admin/semestres (lista de códigos). Sin seguimiento histórico solo se ofrece el activo: el servidor rechaza los demás.
     fetch(`${API_BASE_URL}/admin/semestres`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        const lista = Array.isArray(d) ? d : d?.semestres;
-        if (Array.isArray(lista)) setSemesters(lista.map((x: { codigo: string }) => x.codigo).filter(Boolean));
+        const { codigos, detalle, activo } = leerSemestres(d);
+        setSemDetalle(detalle);
+        setSemesters(semestresAutorizados(codigos, activo, puede(readCurrentUser(), "seguimiento.historico")));
       })
       .catch(() => {});
   }, []);
@@ -376,7 +381,7 @@ export default function ReportReview() {
                   <label className="b2-label" htmlFor="rv-sem">Semestre</label>
                   <select id="rv-sem" className="b2-sel" value={selectedSemester} onChange={(e) => setSelectedSemester(e.target.value)}>
                     <option value="Todos">Todos los semestres</option>
-                    {semesters.map((x) => <option key={x} value={x}>{x}</option>)}
+                    {semesters.map((x) => <option key={x} value={x}>{etiquetaSemestre(semDetalle.get(x), x)}</option>)}
                   </select>
                   <div className="b2-filtros-fechas">
                     <div><label className="b2-label" htmlFor="rv-d">Enviado desde</label><input id="rv-d" type="date" className="b2-input" value={desde} onChange={(e) => setDesde(e.target.value)} /></div>
@@ -587,7 +592,8 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
         </div>
       )}
 
-      <div style={{ marginTop: 14 }}>
+      {/* POST /admin/notificaciones: hoy solo el administrador técnico (ver config/permisosUi.ts). Sin el permiso no se ofrece. */}
+      {puedeHacer(readCurrentUser(), "notificarDocente") && <div style={{ marginTop: 14 }}>
         <button type="button" className="b2-link-btn" aria-expanded={verMsg} onClick={() => setVerMsg((v) => !v)}>{verMsg ? "Ocultar mensaje al docente" : "Enviar un mensaje al docente"}</button>
         {verMsg && (
           <div className="b2-acc-form" style={{ marginTop: 8 }}>
@@ -598,7 +604,7 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
             </div>
           </div>
         )}
-      </div>
+      </div>}
 
       <div className="b2-insp-acc">
         {r.docente_id != null && <button type="button" className="b2-btn" onClick={onMatriz}>Ver matriz del docente</button>}

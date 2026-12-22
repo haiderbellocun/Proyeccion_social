@@ -1,7 +1,8 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pool } from "../src/db.js";
+import { CODIGOS, migrar, verificar } from "./migrador.js";
 
 const migrationFiles = [
   "fase1_esquema_base.sql",
@@ -45,7 +46,8 @@ const migrationFiles = [
 
 // Migraciones que NO se aplican por accidente: requieren una variable de entorno explícita porque deben desplegarse de forma
 // coordinada con el código que las usa (aplicación A+B del historial docente–grupo; ver docs/BACKEND_BLOQUE3B_FASE_B.md).
-// Sin la variable, el ejecutor la OMITE con un aviso y continúa; no falla ni la registra en schema_migrations.
+// Sin la variable, el ejecutor la deja «Pendiente (NO aplicada)», no la registra y SE DETIENE ahí: ninguna migración posterior se aplica.
+// Si detrás hay migraciones que sí se habrían aplicado, termina con código 3 (bloqueo de aplicación). Reglas completas en scripts/migrador.js.
 const migracionesConCompuerta = {
   "fase28_docente_grupo_matriz.sql": "PROYSOCIAL_APLICAR_FASE28",
   // Observaciones del piloto (docs/MEJORAS_PROYSOCIAL_OBSERVACIONES_PILOTO.md): requieren aprobación institucional de roles, permisos y
@@ -57,78 +59,28 @@ const migracionesConCompuerta = {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const migrationsDir = path.resolve(here, "../migrations");
 
-/**
- * --verificar: SOLO LECTURA. Muestra la base conectada, el rol, y cada migración como aplicada / pendiente / pendiente con compuerta (y si su
- * variable está definida en esta sesión). No crea schema_migrations ni aplica nada. Sale con código 0.
- */
-async function verificar() {
-  const info = (await pool.query(`SELECT current_database() AS base, current_user AS usuario, to_regclass('schema_migrations') AS tabla`)).rows[0];
-  console.log(`Base: ${info.base} · usuario: ${info.usuario}`);
-  const aplicadas = info.tabla ? new Set((await pool.query(`SELECT nombre FROM schema_migrations`)).rows.map((r) => r.nombre)) : new Set();
-  const conocidas = new Set(migrationFiles);
-  const pendientes = [];
-  for (const file of migrationFiles) {
-    if (aplicadas.has(file)) continue;
-    const compuerta = migracionesConCompuerta[file];
-    pendientes.push(file);
-    console.log(`PENDIENTE  ${file}${compuerta ? ` · compuerta ${compuerta} ${process.env[compuerta] === "1" ? "DEFINIDA (se aplicaría)" : "no definida (se omitiría)"}` : ""}`);
+// Códigos de salida: 0 correcto (o solo compuertas pendientes sin nada detrás) · 1 falló una migración (revertida) o error de conexión ·
+// 2 configuración inválida (no se aplicó nada) · 3 bloqueo de aplicación · 4 otra ejecución en curso.
+// --verificar: SOLO LECTURA (BEGIN READ ONLY); muestra el plan (aplicadas, pendientes, compuertas, bloqueadas) y sale con 0 (2 si la lista es inválida).
+async function main() {
+  const existentes = new Set((await readdir(migrationsDir)).filter((n) => n.endsWith(".sql")));
+  const comun = { pool, lista: migrationFiles, compuertas: migracionesConCompuerta, existentes };
+  if (process.argv.includes("--verificar")) {
+    const { codigo } = await verificar(comun);
+    console.log("Verificación terminada (sin cambios).");
+    return codigo;
   }
-  const extra = [...aplicadas].filter((n) => !conocidas.has(n));
-  console.log(`Aplicadas: ${aplicadas.size} · pendientes: ${pendientes.length}${extra.length ? ` · registradas que este código no conoce: ${extra.join(", ")}` : ""}`);
+  const { codigo } = await migrar({ ...comun, leerSql: (file) => readFile(path.join(migrationsDir, file), "utf8") });
+  if (codigo === CODIGOS.OK) console.log("Migraciones completadas.");
+  return codigo;
 }
 
-async function migrate() {
-  if (process.argv.includes("--verificar")) return verificar();
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      nombre TEXT PRIMARY KEY,
-      aplicado_en TIMESTAMP NOT NULL DEFAULT NOW()
-    )
-  `);
-
-  for (const file of migrationFiles) {
-    const applied = await pool.query(
-      "SELECT 1 FROM schema_migrations WHERE nombre = $1",
-      [file]
-    );
-    if (applied.rowCount > 0) {
-      console.log(`Omitida: ${file}`);
-      continue;
-    }
-
-    const compuerta = migracionesConCompuerta[file];
-    if (compuerta && process.env[compuerta] !== "1") {
-      console.log(`Pendiente (NO aplicada): ${file}. Requiere aplicación coordinada con el código nuevo; defina ${compuerta}=1 para aplicarla.`);
-      continue;
-    }
-
-    const sql = await readFile(path.join(migrationsDir, file), "utf8");
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(sql);
-      await client.query(
-        "INSERT INTO schema_migrations (nombre) VALUES ($1)",
-        [file]
-      );
-      await client.query("COMMIT");
-      console.log(`Aplicada: ${file}`);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw new Error(`Falló la migración ${file}: ${error.message}`, { cause: error });
-    } finally {
-      client.release();
-    }
-  }
-}
-
-migrate()
-  .then(() => {
-    console.log(process.argv.includes("--verificar") ? "Verificación terminada (sin cambios)." : "Migraciones completadas.");
-    process.exitCode = 0;
+main()
+  .then((codigo) => {
+    process.exitCode = codigo;
   })
   .catch((error) => {
     console.error(error);
-    process.exitCode = 1;
+    process.exitCode = CODIGOS.FALLO;
   })
   .finally(() => pool.end());

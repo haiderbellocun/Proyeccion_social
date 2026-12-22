@@ -5,7 +5,7 @@ import zlib from "node:zlib";
 import { abrirLibro, ArchivoInvalidoError, LIMITES } from "../src/services/xlsxReader.js";
 import { crearXlsx, hojaCronograma, zip } from "./support/xlsxBuilder.js";
 import {
-  detectarEstructura, extraerFilas, leerCabecera, listarHojas, mapeoALetras, mapeoAIndices, validarYPlanificar, normalizar, sugerirGrupo,
+  detectarEstructura, encabezadosDeFila, etiquetaEncabezado, extraerFilas, leerCabecera, listarHojas, mapeoALetras, mapeoAIndices, validarYPlanificar, normalizar, sugerirGrupo,
 } from "../src/services/matrixImportService.js";
 
 const CAL = { fecha_inicio: "2026-02-10", num_semanas: 16 }; // semestre sintético
@@ -98,6 +98,37 @@ test("detecta cronograma y listado, encabezados y mapeo de columnas", () => {
   assert.equal(l.mapeo.ubicacion, 2);
   const nada = crearXlsx([{ nombre: "Listado  de desplegables", filas: { 1: { 1: "solo texto" } } }]);
   assert.equal(detectarEstructura(abrirLibro(nada).leerHoja(0)).tipo, "catalogo");
+});
+
+// P0-02 · Regresión: las etiquetas visibles colapsaban «s» en lugar de espacios (/s+/g).
+test("encabezados visibles: colapsan espacios, tabulaciones y saltos de línea; conservan tildes, mayúsculas y la letra «s»", () => {
+  assert.equal(etiquetaEncabezado("Descripción   Evidencia\tDocumental"), "Descripción Evidencia Documental");
+  assert.equal(etiquetaEncabezado("  Fecha de\r\nfinalización  "), "Fecha de finalización");
+  assert.equal(etiquetaEncabezado("Estatus de las entregas"), "Estatus de las entregas", "la letra s no se toca");
+  assert.equal(etiquetaEncabezado("ss sss  Horas"), "ss sss Horas");
+  assert.equal(etiquetaEncabezado("N° "), "N°");
+  assert.equal(etiquetaEncabezado("   "), "");
+  assert.equal(etiquetaEncabezado("x".repeat(60)).length, 40);
+});
+
+test("encabezados de la hoja: misma letra de columna que la detección, sin perder ni desplazar columnas", () => {
+  const encab = { 1: "CATEGORÍA", 2: "N° ", 7: "Entregables  esperados\npor semestre", 8: "Descripción\nEvidencia   Documental", 9: "Tiempo en horas",
+    10: "Fecha de inicio", 11: "Fecha de  finalización", 12: "Estatus de la entrega", 13: "Fecha real de entrega" };
+  const hoja = hojaCronograma("G", semanas());
+  hoja.filas[8] = { ...encab, 7: "Entregable" };
+  const libro = abrirLibro(crearXlsx([hoja]));
+  const h = libro.leerHoja(0);
+  const est = detectarEstructura(h);
+  assert.equal(est.filaEncabezado, 8);
+  const etiquetas = encabezadosDeFila(h, est.filaEncabezado);
+  assert.deepEqual(etiquetas, {
+    A: "CATEGORÍA", B: "N°", G: "Entregable", H: "Descripción Evidencia Documental", I: "Tiempo en horas", J: "Fecha de inicio",
+    K: "Fecha de finalización", L: "Estatus de la entrega", M: "Fecha real de entrega",
+  });
+  // Cada campo detectado apunta a una columna cuyo encabezado existe (no hay columnas perdidas ni corridas).
+  for (const [campo, letra] of Object.entries(mapeoALetras(est.mapeo))) assert.ok(etiquetas[letra], `${campo} → ${letra}`);
+  assert.deepEqual(mapeoALetras(est.mapeo), { categoria: "A", numero: "B", entregable: "G", descripcion: "H", horas: "I", fecha_inicio: "J", fecha_fin: "K" });
+  assert.deepEqual(encabezadosDeFila(h, null), {});
 });
 
 test("mapeo manual: letras válidas a índices; inválidas se rechazan", () => {
