@@ -9,7 +9,12 @@ import {
   normalizarCalendario,
   responderError,
   calcularMetricas,
+  contextoCorte,
+  estadoEfectivo,
+  pctONull,
   semanaActual,
+  sqlAprobado,
+  sqlReportado,
   toDateOnlyISO,
 } from "../services/matrizService.js";
 import { cteEntregablesDelSemestre } from "../services/semestreAlcance.js";
@@ -122,12 +127,19 @@ router.get("/:id/dashboard", async (req, res) => {
         prog.nombre AS programa_nombre,
         u.nombre || ' ' || u.apellido AS coordinador,
         COUNT(e.id)::int AS total_entregables,
-        COUNT(e.id) FILTER (WHERE COALESCE(e.completado, false))::int AS entregables_completados,
+        -- Fase 2: misma regla de estados que el motor (matrizService.sqlReportado / sqlAprobado). Antes contaba todo «completado»,
+        -- incluidos los observados. entregables_completados y porcentaje_avance son alias históricos de «reportados».
+        COUNT(e.id) FILTER (WHERE ${sqlReportado("e")})::int AS entregables_completados,
+        COUNT(e.id) FILTER (WHERE ${sqlReportado("e")})::int AS entregables_reportados,
+        COUNT(e.id) FILTER (WHERE ${sqlAprobado("e")})::int AS entregables_aprobados,
         CASE
           WHEN COUNT(e.id) > 0
-            THEN ROUND((100.0 * COUNT(e.id) FILTER (WHERE COALESCE(e.completado, false)) / COUNT(e.id))::numeric, 1)::float
-          ELSE 0::float
-        END AS porcentaje_avance
+            THEN ROUND((100.0 * COUNT(e.id) FILTER (WHERE ${sqlReportado("e")}) / COUNT(e.id))::numeric, 1)::float
+        END AS porcentaje_avance,
+        CASE
+          WHEN COUNT(e.id) > 0
+            THEN ROUND((100.0 * COUNT(e.id) FILTER (WHERE ${sqlAprobado("e")}) / COUNT(e.id))::numeric, 1)::float
+        END AS porcentaje_aprobado
       FROM proyectos p
       LEFT JOIN programas prog ON prog.id = p.programa_id
       LEFT JOIN usuarios u ON u.id = p.docente_responsable_id
@@ -599,7 +611,7 @@ router.get("/:id/perfil", async (req, res) => {
     const row = user.rows[0];
 
     const vista = await loadDocenteMatrix(docenteId);
-    const m = calcularMetricas(vista?.items ?? [], vista?.hoy);
+    const m = calcularMetricas(vista?.items ?? [], vista?.hoy, vista ? contextoCorte(vista.calendario, vista.hoy) : null);
 
     res.json({
       id: row.id,
@@ -639,6 +651,7 @@ router.get("/:id/perfil", async (req, res) => {
         aprobados: m.aprobados,
         pct_aprobado: m.pct_aprobado,
         pct_esperado: m.pct_esperado,
+        indicadores: m.indicadores,
         vencidos: m.vencidos,
       },
     });
@@ -981,6 +994,7 @@ router.get("/:docenteId/iniciativas/:proyectoId", async (req, res) => {
                'descripcion',        e.descripcion,
                'horas',              e.horas,
                'completado',         COALESCE(e.completado, false),
+               'estado_revision',    e.estado_revision,
                'fecha_completado',   e.fecha_completado,
                'url_evidencia',      e.url_evidencia,
                'fecha_real_entrega', e.fecha_real_entrega
@@ -1006,6 +1020,17 @@ router.get("/:docenteId/iniciativas/:proyectoId", async (req, res) => {
       capacitacion: "training",
     };
     const p = proj.rows[0];
+    // Fase 2: estado de cada entregable y resumen calculados aquí con la clasificación oficial (antes el navegador contaba `completado`).
+    const semanasDetalle = semanas.rows.map((s) => ({
+      ...s,
+      entregables: (s.entregables || []).map((e) => {
+        const estado = estadoEfectivo({ entregable_id: e.id, completado: e.completado, estado_revision: e.estado_revision, url_evidencia: e.url_evidencia });
+        return { ...e, estado, reportado: estado === "enviado" || estado === "aprobado" };
+      }),
+    }));
+    const todos = semanasDetalle.flatMap((s) => s.entregables);
+    const reportadosIni = todos.filter((e) => e.reportado).length;
+    const aprobadosIni = todos.filter((e) => e.estado === "aprobado").length;
     res.json({
       id: p.id,
       titulo: p.titulo,
@@ -1018,7 +1043,14 @@ router.get("/:docenteId/iniciativas/:proyectoId", async (req, res) => {
       semanas: p.semanas,
       programa: p.programa_nombre,
       coordinador: p.coordinador,
-      semanasDetalle: semanas.rows,
+      semanasDetalle,
+      avance: {
+        total: todos.length,
+        reportados: reportadosIni,
+        aprobados: aprobadosIni,
+        pct_reportado: pctONull(reportadosIni, todos.length),
+        pct_aprobado: pctONull(aprobadosIni, todos.length),
+      },
       periodo: { semestre: activo?.codigo ?? null },
     });
   } catch (error) {

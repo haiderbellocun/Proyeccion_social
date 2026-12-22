@@ -1333,7 +1333,45 @@ components:
         horas_programadas: { type: number }
         horas_reportadas: { type: number }
         horas_aprobadas: { type: number }
-        semaforo: { type: [string, 'null'] }
+        semaforo:
+          type: [string, 'null']
+          description: >-
+            Vocabulario histórico (verde, amarillo, rojo, sin_exigibles, sin_datos). Desde la fase 2 se calcula sobre el cumplimiento de
+            aprobaciones definitivas (cumplimiento_exigible), ya no sobre lo reportado. Equivale a indicadores.semaforo (sin_exigibles = no_aplica,
+            sin_datos = sin_entregables).
+        pendientes: { type: integer, description: 'Fase 2 (aditivo). Requieren acción del docente y no han vencido.' }
+        exigibles_aprobados: { type: integer }
+        cumplimiento_exigible: { type: [number, 'null'], description: 'Exigibles aprobados ÷ exigibles × 100; null sin exigibles.' }
+        indicadores: { $ref: '#/components/schemas/IndicadoresCanonicos' }
+    IndicadoresCanonicos:
+      type: object
+      description: >-
+        Fase 2 (aditivo). Contrato canónico v1 del motor de indicadores (backend/src/services/indicadores.js). Fórmulas propuestas, pendientes de
+        ratificación institucional. Todos los porcentajes son null cuando su denominador es 0.
+      additionalProperties: true
+      properties:
+        version: { type: integer, enum: [1] }
+        semestre: { type: [string, 'null'] }
+        fecha_corte: { type: [string, 'null'], format: date, description: 'Fecha de referencia del cálculo en America/Bogota.' }
+        zona_horaria: { type: string, enum: [America/Bogota] }
+        semana_academica: { type: [integer, 'null'] }
+        programados: { type: integer }
+        exigibles: { type: integer, description: 'Fecha límite efectiva (incluye excepciones por docente) ≤ fecha de corte.' }
+        aprobados: { type: integer }
+        exigibles_aprobados: { type: integer }
+        reportados: { type: integer, description: 'Enviados en revisión + aprobados; cada entregable una vez (los reenvíos no suman).' }
+        en_revision: { type: integer }
+        observados: { type: integer }
+        pendientes: { type: integer }
+        vencidos: { type: integer }
+        preaprobados: { type: 'null', description: 'Reservado para el flujo de preaprobación (REQ-06); aún no existe.' }
+        avance_real_pct: { type: [number, 'null'], description: 'aprobados ÷ programados × 100' }
+        avance_esperado_pct: { type: [number, 'null'], description: 'exigibles ÷ programados × 100' }
+        cumplimiento_pct: { type: [number, 'null'], description: 'exigibles aprobados ÷ exigibles × 100' }
+        brecha_pp: { type: [number, 'null'], description: 'avance real − avance esperado, en puntos porcentuales' }
+        avance_reportado_pct: { type: [number, 'null'], description: 'reportados ÷ programados × 100 (métrica operativa)' }
+        semaforo: { type: string, enum: [verde, amarillo, rojo, no_aplica, sin_entregables] }
+        aplicabilidad: { type: string, enum: [aplica, no_aplica, sin_entregables] }
     IndicadoresSemestre:
       type: object
       properties:

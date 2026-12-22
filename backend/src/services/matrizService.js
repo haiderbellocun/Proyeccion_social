@@ -6,14 +6,16 @@
 //  - Cargadores (loadMatrixItems / loadMatrixForDocentes): leen la matriz con el
 //    calendario real del semestre (tabla `semestres`); nunca se asume una fecha.
 import { pool } from "../db.js";
+import {
+  ZONA_HORARIA, SEMAFORO_UMBRALES, round1, pctONull, contarClasificaciones, indicadoresDesdeConteos, semaforoCumplimiento, semaforoHistorico,
+  aplicabilidadDe,
+} from "./indicadores.js";
 
-export const ZONA_HORARIA = "America/Bogota";
+// Fase 2: las fórmulas viven en ./indicadores.js (motor canónico); aquí se reexportan para los consumidores existentes.
+export { ZONA_HORARIA, SEMAFORO_UMBRALES, round1, pctONull };
 export const ESTADOS = ["no_iniciado", "borrador", "enviado", "observado", "aprobado"];
 
-// Umbrales del semáforo de riesgo (cumplimiento reportado sobre lo exigible).
-export const SEMAFORO_UMBRALES = Object.freeze({ verde: 80, amarillo: 50 });
-
-export const round1 = (value) => Math.round(Number(value) * 10) / 10;
+/** Porcentaje de los campos HISTÓRICOS (pct_*): 0 sin denominador, como siempre. El contrato `indicadores` usa null. */
 const pct = (n, d) => (d > 0 ? round1((n / d) * 100) : 0);
 
 /** Error de negocio con código HTTP y código estable para el cliente. */
@@ -214,6 +216,15 @@ export function estadoEfectivo(item) {
   return tieneContenido(item) ? "borrador" : "no_iniciado";
 }
 
+/**
+ * Fase 2 · Equivalente SQL de estadoEfectivo para agregados que no cargan la matriz (avance por iniciativa del portal docente).
+ * aprobado ⇔ estado_revision = 'aprobado' · reportado ⇔ aprobado, o enviado con `completado` (estado nulo = 'enviado', el DEFAULT histórico).
+ * Un `completado` observado o en borrador NO es reportado. Cubierto por test/indicadores.test.js (mismo resultado que estadoEfectivo).
+ */
+export const sqlAprobado = (a) => `(${a}.estado_revision = 'aprobado')`;
+export const sqlReportado = (a) =>
+  `(${a}.estado_revision = 'aprobado' OR (COALESCE(${a}.completado, false) AND COALESCE(${a}.estado_revision, 'enviado') NOT IN ('observado', 'borrador')))`;
+
 /** Vencido: pasó la fecha límite y el docente aún debe una acción (no iniciado, borrador u observado). */
 export function estaVencido(item, estado, hoy) {
   if (!item.fecha_fin || !hoy) return false;
@@ -242,64 +253,75 @@ export function clasificarItem(item, hoy) {
 
 // ───────────────────────── Indicadores ─────────────────────────
 
+/**
+ * Semáforo con el vocabulario histórico (verde · amarillo · rojo · sin_exigibles · sin_datos).
+ * Fase 2: se calcula sobre el CUMPLIMIENTO de aprobaciones definitivas (`cumplimiento_exigible`), ya no sobre lo reportado.
+ */
 export function semaforoRiesgo(m) {
-  if (m.total === 0) return "sin_datos";
-  if (m.exigibles === 0) return "sin_exigibles";
-  const c = m.cumplimiento_reportado_exigible;
-  if (c >= SEMAFORO_UMBRALES.verde) return "verde";
-  if (c >= SEMAFORO_UMBRALES.amarillo) return "amarillo";
-  return "rojo";
+  const aplicabilidad = aplicabilidadDe({ programados: m.total, exigibles: m.exigibles });
+  return semaforoHistorico(semaforoCumplimiento(m.cumplimiento_exigible ?? null, aplicabilidad));
+}
+
+/** Contexto temporal del contrato: semestre, fecha de corte (hoy en Bogotá o la inyectada) y semana académica de esa fecha. */
+export function contextoCorte(calendario, hoy = hoyBogota()) {
+  const sa = semanaActual(calendario ?? null, hoy);
+  return { semestre: calendario?.semestre ?? null, fecha_corte: hoy, semana_academica: sa.estado === "en_curso" ? sa.numero : null };
 }
 
 /**
  * Indicadores de un conjunto de ítems ya clasificados (cálculo único para todas las pantallas).
- *  reportado = enviado + aprobado · aprobado = solo aprobado · esperado = exigibles (fecha límite <= hoy)
- *  brecha = aprobados − esperado (negativa = atraso) · cumplimiento_exigible = % de exigibles aprobados
+ * Campos históricos: reportado = enviado + aprobado · aprobado = solo aprobado · esperado = exigibles (fecha límite <= corte)
+ *  brecha = aprobados − esperado (negativa = atraso) · cumplimiento_exigible = % de exigibles aprobados.
+ * `indicadores`: contrato canónico v1 (./indicadores.js), con null cuando no hay denominador y aplicabilidad explícita.
  */
-export function calcularMetricas(items, hoy = hoyBogota()) {
-  const c = {
-    total: 0, reportados: 0, aprobados: 0, enviados_pendientes_revision: 0, observados: 0,
-    borradores: 0, no_iniciados: 0, vencidos: 0, exigibles: 0, exigibles_aprobados: 0, exigibles_reportados: 0,
-    horas_programadas: 0, horas_reportadas: 0, horas_aprobadas: 0,
-  };
+export function calcularMetricas(items, hoy = hoyBogota(), contexto = null) {
+  const clasificaciones = [];
+  const h = { horas_programadas: 0, horas_reportadas: 0, horas_aprobadas: 0 };
   for (const it of items) {
     const k = it.clasificacion ?? clasificarItem(it, hoy);
-    c.total += 1;
+    clasificaciones.push(k);
     const horas = Number(it.horas) || 0;
-    c.horas_programadas += horas;
-    if (k.reportado) {
-      c.reportados += 1;
-      c.horas_reportadas += horas;
-    }
-    if (k.aprobado) {
-      c.aprobados += 1;
-      c.horas_aprobadas += horas;
-    }
-    if (k.estado === "enviado") c.enviados_pendientes_revision += 1;
-    if (k.estado === "observado") c.observados += 1;
-    if (k.estado === "borrador") c.borradores += 1;
-    if (k.estado === "no_iniciado") c.no_iniciados += 1;
-    if (k.vencido) c.vencidos += 1;
-    if (k.exigible) {
-      c.exigibles += 1;
-      if (k.aprobado) c.exigibles_aprobados += 1;
-      if (k.reportado) c.exigibles_reportados += 1;
-    }
+    h.horas_programadas += horas;
+    if (k.reportado) h.horas_reportadas += horas;
+    if (k.aprobado) h.horas_aprobadas += horas;
   }
-  for (const k of ["horas_programadas", "horas_reportadas", "horas_aprobadas"]) c[k] = round1(c[k]);
+  const c = contarClasificaciones(clasificaciones);
   const m = {
-    ...c,
+    total: c.programados, reportados: c.reportados, aprobados: c.aprobados, enviados_pendientes_revision: c.en_revision,
+    observados: c.observados, borradores: c.borradores, no_iniciados: c.no_iniciados, vencidos: c.vencidos, exigibles: c.exigibles,
+    exigibles_aprobados: c.exigibles_aprobados, exigibles_reportados: c.exigibles_reportados, pendientes: c.pendientes,
+    horas_programadas: round1(h.horas_programadas), horas_reportadas: round1(h.horas_reportadas), horas_aprobadas: round1(h.horas_aprobadas),
     esperado: c.exigibles,
-    pct_reportado: pct(c.reportados, c.total),
-    pct_aprobado: pct(c.aprobados, c.total),
-    pct_esperado: pct(c.exigibles, c.total),
+    pct_reportado: pct(c.reportados, c.programados),
+    pct_aprobado: pct(c.aprobados, c.programados),
+    pct_esperado: pct(c.exigibles, c.programados),
     brecha: c.aprobados - c.exigibles,
-    cumplimiento_exigible: c.exigibles > 0 ? pct(c.exigibles_aprobados, c.exigibles) : null,
-    cumplimiento_reportado_exigible: c.exigibles > 0 ? pct(c.exigibles_reportados, c.exigibles) : null,
+    cumplimiento_exigible: pctONull(c.exigibles_aprobados, c.exigibles),
+    cumplimiento_reportado_exigible: pctONull(c.exigibles_reportados, c.exigibles),
   };
   m.brecha_pct = round1(m.pct_aprobado - m.pct_esperado);
   m.semaforo = semaforoRiesgo(m);
+  m.indicadores = indicadoresDesdeConteos(c, contexto ?? { fecha_corte: hoy });
   return m;
+}
+
+/**
+ * Métricas con porcentajes HISTÓRICOS en null cuando no hay entregables (nunca un 0 engañoso). Antes estaba duplicada en
+ * seguimientoService y en la API institucional; ahora ambas la importan de aquí.
+ */
+export function metricasConNulos(items, hoy = hoyBogota(), contexto = null) {
+  const m = calcularMetricas(items, hoy, contexto);
+  if (m.total === 0) return { ...m, pct_reportado: null, pct_aprobado: null, pct_esperado: null, brecha_pct: null };
+  return m;
+}
+
+/** Conteos sumables de una métrica (para consolidar sin promediar porcentajes). */
+export function conteosDe(m) {
+  return {
+    programados: m.total, exigibles: m.exigibles, aprobados: m.aprobados, exigibles_aprobados: m.exigibles_aprobados, reportados: m.reportados,
+    exigibles_reportados: m.exigibles_reportados, en_revision: m.enviados_pendientes_revision, observados: m.observados, borradores: m.borradores,
+    no_iniciados: m.no_iniciados, pendientes: m.pendientes, vencidos: m.vencidos,
+  };
 }
 
 /** Resumen listo para la API: conserva las claves históricas de `main` y agrega las nuevas. */
@@ -313,7 +335,8 @@ export function resumenParaApi(m) {
     porcentaje_semestral: m.pct_reportado,
     porcentaje_real: m.pct_reportado,
     porcentaje_esperado: m.pct_esperado,
-    cumplimiento_esperado: m.cumplimiento_reportado_exigible ?? 100,
+    // Fase 2: sin exigibles es null (antes 100). Equivale a cumplimiento_reportado_exigible (histórico, sobre lo reportado).
+    cumplimiento_esperado: m.cumplimiento_reportado_exigible,
     brecha_entregables: m.brecha,
     brecha: m.brecha_pct, // puntos porcentuales: aprobado − esperado
   };
@@ -359,17 +382,29 @@ function metricasPorMes(items, hoy) {
 function metricasPorSemana(items, hoy, calendario) {
   const total = items.length;
   const semanas = [...new Set(items.map((i) => Number(i.semana_numero)).filter(Boolean))].sort((a, b) => a - b);
+  // Fase 2: con calendario, el acumulado de cada semana sale de la MISMA serie que evolucionAcumulada (corte = último día de la semana o
+  // hoy si está en curso; semanas futuras sin real ni reportado). Antes se cortaba siempre el domingo y se proyectaba el estado actual.
+  const serie = calendario ? evolucionAcumulada(items, { calendario, hoy }) : null;
   return semanas.map((w) => {
     const sub = items.filter((i) => Number(i.semana_numero) === w);
     const m = calcularMetricas(sub, hoy);
-    // Acumulado "a la fecha de cierre de la semana w": por fechas reales si hay calendario.
-    const corte = calendario ? sumarDias(calendario.fecha_inicio, w * 7 - 1) : null;
-    const esperados = corte
-      ? items.filter((i) => i.fecha_fin && i.fecha_fin <= corte)
-      : items.filter((i) => Number(i.semana_numero) <= w);
-    const antes = (instante) => !corte || !instante || fechaBogota(instante) <= corte;
-    const acumReportados = items.filter((i) => i.clasificacion.reportado && antes(i.fecha_primer_envio)).length;
-    const acumAprobados = items.filter((i) => i.clasificacion.aprobado && antes(i.aprobado_en ?? i.revisado_en)).length;
+    const punto = serie?.[w - 1] ?? null;
+    let acumReportadosPct;
+    let acumAprobadosPct;
+    let acumEsperadosPct;
+    if (punto) {
+      acumReportadosPct = punto.reportado_pct;
+      acumAprobadosPct = punto.real_pct;
+      acumEsperadosPct = punto.esperado_pct;
+    } else {
+      // Sin calendario (o semana fuera de él): regla anterior, sin cambios (por número de semana o por el cierre de la semana w).
+      const corte = calendario ? sumarDias(calendario.fecha_inicio, w * 7 - 1) : null;
+      const esperados = corte ? items.filter((i) => i.fecha_fin && i.fecha_fin <= corte) : items.filter((i) => Number(i.semana_numero) <= w);
+      const antes = (instante) => !corte || !instante || fechaBogota(instante) <= corte;
+      acumReportadosPct = pct(items.filter((i) => i.clasificacion.reportado && antes(i.fecha_primer_envio)).length, total);
+      acumAprobadosPct = pct(items.filter((i) => i.clasificacion.aprobado && antes(i.aprobado_en ?? i.revisado_en)).length, total);
+      acumEsperadosPct = pct(esperados.length, total);
+    }
     return {
       semana_numero: w,
       mes: etiquetaMes(sub[0]?.mes) || null,
@@ -378,11 +413,12 @@ function metricasPorSemana(items, hoy, calendario) {
       reportados: m.reportados,
       aprobados: m.aprobados,
       porcentaje_semanal: m.pct_reportado,
-      porcentaje_acumulado: pct(acumReportados, total), // alias histórico (reportado)
-      porcentaje_esperado_acumulado: pct(esperados.length, total),
-      acumulado_reportado_pct: pct(acumReportados, total),
-      acumulado_aprobado_pct: pct(acumAprobados, total),
-      acumulado_esperado_pct: pct(esperados.length, total),
+      porcentaje_acumulado: acumReportadosPct, // alias histórico (reportado)
+      porcentaje_esperado_acumulado: acumEsperadosPct,
+      acumulado_reportado_pct: acumReportadosPct,
+      acumulado_aprobado_pct: acumAprobadosPct,
+      acumulado_esperado_pct: acumEsperadosPct,
+      futuro: punto?.futuro ?? false,
     };
   });
 }
@@ -399,8 +435,15 @@ function metricasPorSemana(items, hoy, calendario) {
 // Un aprobado sin marca de tiempo (filas anteriores al registro de eventos) se considera aprobado desde siempre, como en por_semana.
 // Semanas futuras: el real y el reportado son null (no se conocen); el esperado se proyecta y se marca `futuro`.
 // Sin entregables (total = 0) todos los porcentajes son null: nunca un 0 % engañoso.
-
-const pctONull = (n, d) => (d > 0 ? round1((n / d) * 100) : null);
+//
+// Fase 2 · LIMITACIÓN HISTÓRICA (explícita, sin inventar datos): la serie se reconstruye con el estado ACTUAL de cada entregable y sus marcas
+// de tiempo (aprobado_en / revisado_en / fecha_primer_envio). Por eso:
+//   · un aprobado SIN marca de tiempo no puede ubicarse en el pasado: en cortes anteriores a hoy el punto se marca `fiable: false` y se informa
+//     `sin_evidencia_temporal` (cuántos aprobados se asumieron aprobados desde siempre);
+//   · un entregable aprobado y luego reabierto u observado pierde su aprobación también en cortes pasados (el historial de estados no se
+//     reconstruye a partir de entregable_eventos). Se declara en LIMITACION_HISTORICA.
+export const LIMITACION_HISTORICA =
+  "La evolución usa el estado actual de cada entregable y sus fechas de envío y aprobación. Un entregable aprobado sin fecha de aprobación registrada se asume aprobado desde el inicio, y uno aprobado y luego reabierto no cuenta como aprobado en semanas anteriores.";
 
 /** Corte (fecha) de la semana `w`: su último día o hoy si la semana está en curso; null si es futura. */
 function corteDeSemana(calendario, w, hoy) {
@@ -415,12 +458,16 @@ function acumuladoAlCorte(items, corte) {
   let aprobados = 0;
   let reportados = 0;
   let esperados = 0;
+  let sinFecha = 0;
   for (const i of items) {
-    if (i.clasificacion.aprobado && antes(i.aprobado_en ?? i.revisado_en)) aprobados += 1;
+    if (i.clasificacion.aprobado && antes(i.aprobado_en ?? i.revisado_en)) {
+      aprobados += 1;
+      if (!(i.aprobado_en ?? i.revisado_en)) sinFecha += 1;
+    }
     if (i.clasificacion.reportado && antes(i.fecha_primer_envio)) reportados += 1;
     if (i.fecha_fin && i.fecha_fin <= corte) esperados += 1;
   }
-  return { aprobados, reportados, esperados };
+  return { aprobados, reportados, esperados, sinFecha };
 }
 
 /** Serie semanal acumulada para TODAS las semanas del calendario (no solo las que tienen entregables). */
@@ -446,6 +493,9 @@ export function evolucionAcumulada(items, { calendario, hoy = hoyBogota() } = {}
       reportado_pct: futuro ? null : pctONull(a.reportados, total),
       esperado_pct: esperado,
       brecha_pp: real != null && esperado != null ? round1(real - esperado) : null,
+      // Un corte pasado con aprobados sin fecha no es reconstruible con certeza; el corte de hoy siempre lo es (estado actual).
+      sin_evidencia_temporal: futuro ? null : a.sinFecha,
+      fiable: futuro ? null : !(corte < hoy && a.sinFecha > 0),
     });
   }
   return serie;
@@ -502,13 +552,18 @@ export function avanceAcumulado(items, { calendario, hoy = hoyBogota(), semana =
     programados_a_la_fecha: programados.length,
     de_programados: { aprobados, en_revision: enRevision, pendientes, vencidos },
     tendencia,
+    historico: {
+      fiable: serie.slice(0, w).every((p) => p.fiable !== false),
+      aprobados_sin_fecha: items.filter((i) => i.clasificacion.aprobado && !(i.aprobado_en ?? i.revisado_en)).length,
+      limitacion: LIMITACION_HISTORICA,
+    },
   };
 }
 
 /** Estadísticas agregadas de la matriz (mismas reglas en docente, admin y consolidado). */
 export function buildMatrixStats(items, { hoy = hoyBogota(), calendario = null } = {}) {
   const rows = items || [];
-  const m = calcularMetricas(rows, hoy);
+  const m = calcularMetricas(rows, hoy, contextoCorte(calendario, hoy));
   return {
     resumen: resumenParaApi(m),
     por_mes: metricasPorMes(rows, hoy),
@@ -998,6 +1053,15 @@ export async function loadMatrixForDocentes(db, { docenteId = null, semestre = n
     ...rest,
     items: mapMatrixRows(docRows, initiatives.get(Number(rest.docente.id)) ?? [], categoriaSlug, { hoy }),
   }));
+}
+
+/**
+ * Fase 2 · Métricas canónicas de un LOTE de docentes (p. ej. una página de /admin/docentes): una sola carga de matriz para todo el lote
+ * (sin N+1). Devuelve Map id → { metricas, calendario }. Docentes sin grupo: métricas de 0 entregables (aplicabilidad sin_entregables).
+ */
+export async function metricasDeDocentes(db, docenteIds, { hoy = hoyBogota() } = {}) {
+  const entradas = await loadMatrixForDocentes(db, { docenteIds, hoy });
+  return new Map(entradas.map((e) => [e.docente.id, { metricas: calcularMetricas(e.items, hoy, contextoCorte(e.calendario, hoy)), calendario: e.calendario }]));
 }
 
 /** Compatibilidad: ítems de un solo docente. */

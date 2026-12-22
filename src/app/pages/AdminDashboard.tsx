@@ -12,6 +12,7 @@ import { dominio, esHttp, ETIQUETA_TIPO } from "../components/EnlaceEvidencia";
 import { useB2 } from "../components/b2/B2Context";
 import { IChevR, ICola, IExterno, IImportar } from "../components/b2/icons";
 import { Dl, Estado, Inspector, enControl } from "../components/b2/ui";
+import type { IndicadoresCanonicos } from "../lib/indicadores";
 
 interface DashboardStats {
   total_docentes: number;
@@ -33,6 +34,8 @@ interface CumplimientoProgramaRow {
 interface DocenteRecienteRow {
   id: number; nombre: string; programa: string; regional: string; porcentaje_avance: number;
   porcentaje_reportado?: number; porcentaje_aprobado?: number; porcentaje_esperado?: number; brecha?: number;
+  /** Fase 2: contrato canónico del backend (sin entregables → porcentajes null, nunca 0 %). */
+  indicadores?: IndicadoresCanonicos;
   semaforo?: Semaforo; pendientes_revision?: number; observados?: number; vencidos?: number; reportes_enviados: number;
   estado: "al_dia" | "atrasado" | "sin_actividad";
 }
@@ -318,8 +321,8 @@ export default function AdminDashboard() {
                       <p className="b2-hero-s">{stats ? `${stats.reportes_observados ?? 0} observados · ${stats.reportes_aprobados ?? 0} aprobados · ${stats.reportes_enviados} reportados` : ""}</p>
                     </div>
                     <dl className="b2-kpis b2-kpis-3">
-                      <div><dt>Reportado</dt><dd>{num1(stats?.avance_reportado_promedio)}</dd><span className="b2-kpi-s">esperado {num1(stats?.avance_esperado_promedio)}</span></div>
-                      <div><dt>Aprobado</dt><dd>{num1(stats?.avance_aprobado_promedio)}</dd><span className="b2-kpi-s">promedio</span></div>
+                      <div><dt title="Consolidado: Σ reportados ÷ Σ programados">Reportado</dt><dd>{num1(stats?.avance_reportado_promedio)}</dd><span className="b2-kpi-s">esperado {num1(stats?.avance_esperado_promedio)}</span></div>
+                      <div><dt title="Avance real consolidado: Σ aprobados ÷ Σ programados">Aprobado</dt><dd>{num1(stats?.avance_aprobado_promedio)}</dd><span className="b2-kpi-s">consolidado</span></div>
                       <div><dt>En riesgo</dt><dd className={(sem?.rojo ?? 0) > 0 ? "b2-txt-danger" : undefined}>{sem?.rojo ?? "—"}</dd><span className="b2-kpi-s">de {stats?.total_docentes ?? "—"} docentes</span></div>
                     </dl>
                     <p className="b2-nota">{stats?.proyectos_activos ?? "—"} iniciativas activas · {stats?.total_docentes ?? "—"} docentes en el semestre</p>
@@ -365,7 +368,9 @@ export default function AdminDashboard() {
                               <span className="b2-tt">{d.nombre}</span>
                               <span className="b2-sub">{(d.pendientes_revision ?? 0)} por revisar · {(d.vencidos ?? 0)} vencidos{sf ? ` · ${sf}` : ""}</span>
                             </span>
-                            <Bullet rep={d.porcentaje_reportado ?? d.porcentaje_avance} apr={d.porcentaje_aprobado} esp={d.porcentaje_esperado} nombre={d.nombre} />
+                            {d.indicadores
+                              ? <Bullet rep={d.indicadores.avance_reportado_pct} apr={d.indicadores.avance_real_pct} esp={d.indicadores.avance_esperado_pct} nombre={d.nombre} />
+                              : <Bullet rep={d.porcentaje_reportado ?? d.porcentaje_avance} apr={d.porcentaje_aprobado} esp={d.porcentaje_esperado} nombre={d.nombre} />}
                             <span className="b2-doc-b" data-neg={brecha < 0 || undefined} title="Brecha = entregables aprobados − esperados a la fecha">{d.brecha != null ? signed(Math.round(brecha)) : "—"}</span>
                           </Link>
                         </li>

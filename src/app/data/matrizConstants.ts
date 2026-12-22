@@ -1,3 +1,4 @@
+import type { IndicadoresCanonicos } from "../lib/indicadores";
 // ─── TIPOS ───────────────────────────────────────────────────────────────────
 
 export type Category =
@@ -179,7 +180,8 @@ export const semaforoConfig: Record<Semaforo, { label: string; badge: string; do
   verde: { label: "En regla", badge: "bg-green-100 text-green-700", dot: "bg-green-500" },
   amarillo: { label: "En riesgo", badge: "bg-yellow-100 text-yellow-800", dot: "bg-yellow-500" },
   rojo: { label: "Crítico", badge: "bg-red-100 text-red-700", dot: "bg-red-500" },
-  sin_exigibles: { label: "Sin vencimientos", badge: "bg-gray-100 text-gray-600", dot: "bg-gray-400" },
+  // Fase 2: sin entregables exigibles el cumplimiento «no aplica» (no es crítico ni 100 %).
+  sin_exigibles: { label: "No aplica", badge: "bg-gray-100 text-gray-600", dot: "bg-gray-400" },
   sin_datos: { label: "Sin matriz", badge: "bg-gray-100 text-gray-500", dot: "bg-gray-300" },
 };
 
@@ -209,7 +211,11 @@ export interface IndicadoresSeguimiento {
   brecha_pct: number;
   cumplimiento_exigible: number | null;
   cumplimiento_reportado_exigible: number | null;
+  /** Fase 2: semáforo sobre el cumplimiento de APROBACIONES (cumplimiento_exigible). */
   semaforo: Semaforo;
+  pendientes?: number;
+  /** Fase 2: contrato canónico calculado por el backend. */
+  indicadores?: IndicadoresCanonicos;
 }
 
 export interface SemanaActual {

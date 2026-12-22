@@ -111,7 +111,7 @@ interface MatrizStatsPayload {
     porcentaje_semestral: number;
     porcentaje_real: number;
     porcentaje_esperado: number;
-    cumplimiento_esperado: number;
+    cumplimiento_esperado: number | null;
     exigibles_a_fecha: number;
     brecha: number;
   };
@@ -411,7 +411,7 @@ export default function AdminMatrizDocente() {
       {perfil.grupo_matriz && <span>{perfil.grupo_matriz.horas_totales} h de Proyección Social · Grupo {perfil.grupo_matriz.nombre}</span>}
       {perfil.tipo_docente && <span>{perfil.tipo_docente}</span>}
       {perfil.documento && <span title={perfil.documento.completo ? "Documento de identidad" : "Documento de identidad (parcial)"}>{perfil.documento.tipo} {perfil.documento.numero}</span>}
-      {resumen?.semaforo && <StatusPill tone={resumen.semaforo === "verde" ? "success" : resumen.semaforo === "amarillo" ? "warning" : resumen.semaforo === "rojo" ? "danger" : "neutral"}>Riesgo: {({ verde: "En regla", amarillo: "En riesgo", rojo: "Crítico", sin_exigibles: "Sin vencimientos", sin_datos: "Sin matriz" } as Record<string, string>)[resumen.semaforo]}</StatusPill>}
+      {resumen?.semaforo && <StatusPill tone={resumen.semaforo === "verde" ? "success" : resumen.semaforo === "amarillo" ? "warning" : resumen.semaforo === "rojo" ? "danger" : "neutral"}>Riesgo: {({ verde: "En regla", amarillo: "En riesgo", rojo: "Crítico", sin_exigibles: "No aplica", sin_datos: "Sin matriz" } as Record<string, string>)[resumen.semaforo]}</StatusPill>}
     </div>
   );
 

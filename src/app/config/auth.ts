@@ -30,6 +30,10 @@ export interface CurrentSemester {
   fecha_inicio: string;
   fecha_fin: string;
   numero_semanas: number;
+  /** Fase 2: fecha de referencia (America/Bogota) calculada por el backend en /auth/me. */
+  hoy?: string | null;
+  /** Fase 2: semana académica calculada por el backend en /auth/me (la interfaz no usa la hora del navegador). */
+  semana_actual?: { numero: number | null; estado: string; total_semanas: number | null } | null;
 }
 
 function normalizeDateOnly(value: unknown): string | null {
@@ -132,6 +136,15 @@ export function readCurrentSemester(): CurrentSemester | null {
         Number.isFinite(Number(semester.numero_semanas)) && Number(semester.numero_semanas) > 0
           ? Number(semester.numero_semanas)
           : 16,
+      hoy: normalizeDateOnly(semester?.hoy),
+      semana_actual:
+        semester?.semana_actual && typeof semester.semana_actual === "object"
+          ? {
+              numero: Number.isInteger(semester.semana_actual.numero) ? semester.semana_actual.numero : null,
+              estado: String(semester.semana_actual.estado ?? ""),
+              total_semanas: Number.isInteger(semester.semana_actual.total_semanas) ? semester.semana_actual.total_semanas : null,
+            }
+          : null,
     };
   } catch {
     return null;

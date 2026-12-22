@@ -18,6 +18,8 @@ interface Alcance {
   activo: boolean;
   estado_periodo: "en_curso" | "cerrado" | "futuro" | "sin_calendario" | "sin_semestre";
   calendario: { fecha_inicio: string; fecha_fin: string; num_semanas: number } | null;
+  /** Fecha de referencia del backend (America/Bogota). */
+  hoy?: string;
   vacio: boolean;
   advertencias: string[];
 }
@@ -58,7 +60,6 @@ type Grupo = MetricasPayload["por_grupo"][number];
 type Atrasado = MetricasPayload["top_atrasados"][number];
 
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-const hoyBogota = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Bogota" });
 const tonoSemaforo = (s?: Semaforo) => (s === "verde" ? "ok" : s === "amarillo" ? "aviso" : s === "rojo" ? "peligro" : "neutro");
 const etiquetaSemaforo = (s?: Semaforo) => semaforoConfig[s ?? "sin_datos"]?.label ?? "Sin matriz";
 const repDe = (a: Atrasado) => a.porcentaje_reportado ?? a.porcentaje_avance;
@@ -161,9 +162,11 @@ export default function ReportsMetrics() {
     })();
   }, [recarga, semParam]);
 
+  // Fase 2: la fecha de referencia es la del backend (America/Bogota), no la del navegador.
+  const hoyServidor = data?.alcance?.hoy ?? null;
   const fechaTitulo = useMemo(
-    () => new Date().toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
-    []
+    () => (hoyServidor ? new Date(`${hoyServidor}T12:00:00`).toLocaleDateString("es-CO", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) : ""),
+    [hoyServidor]
   );
 
   const semMostrado = data?.alcance?.semestre ?? semParam;
@@ -172,7 +175,7 @@ export default function ReportsMetrics() {
   /* ───────── por mes (semestre consultado) ───────── */
   const calendario = data?.alcance?.calendario ?? null;
   const categoriasMes = useMemo<Categoria[]>(() => {
-    const hoy = hoyBogota();
+    const hoy = hoyServidor;
     const iniciosMes: { idx: number; primero: string }[] = [];
     if (calendario) {
       const [y0, m0] = calendario.fecha_inicio.slice(0, 10).split("-").map(Number);
@@ -185,7 +188,7 @@ export default function ReportsMetrics() {
     return (data?.por_mes ?? []).map((r) => {
       const idx = MESES.indexOf(r.mes.trim().toLowerCase());
       const coinc = idx >= 0 ? iniciosMes.filter((x) => x.idx === idx) : [];
-      const futuro = coinc.length === 1 ? coinc[0].primero > hoy : false;
+      const futuro = hoy && coinc.length === 1 ? coinc[0].primero > hoy : false;
       return {
         id: r.mes,
         label: r.mes,
@@ -198,7 +201,7 @@ export default function ReportsMetrics() {
         ],
       };
     });
-  }, [data?.por_mes, calendario]);
+  }, [data?.por_mes, calendario, hoyServidor]);
   const maxMes = Math.max(1, ...(data?.por_mes ?? []).flatMap((r) => [r.aprobados, r.observados, r.pendientes]));
   const hayMes = (data?.por_mes ?? []).some((r) => r.total > 0);
 

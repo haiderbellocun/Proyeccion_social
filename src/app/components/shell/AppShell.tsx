@@ -12,11 +12,6 @@ import { migasDe, type ShellConfig } from "./navigation";
 
 const COLAPSADO_KEY = "proysocial:sidebar-collapsed";
 
-function semanaActual(fechaInicio: string, numeroSemanas: number): number {
-  const inicio = new Date(`${fechaInicio}T00:00:00`);
-  const dias = Math.floor((Date.now() - inicio.getTime()) / 86_400_000);
-  return Math.max(1, Math.min(numeroSemanas, Math.floor(dias / 7) + 1));
-}
 
 export function AppShell({ config }: { config: ShellConfig }) {
   const navigate = useNavigate();
@@ -39,7 +34,8 @@ export function AppShell({ config }: { config: ShellConfig }) {
   const mainRef = useRef<HTMLElement>(null);
 
   const nombre = [user?.nombre, user?.apellido].filter(Boolean).join(" ") || user?.correo || config.roleLabel;
-  const semana = semestre ? semanaActual(semestre.fecha_inicio, semestre.numero_semanas) : null;
+  // Fase 2: semana académica calculada por el backend (/auth/me, America/Bogota); sin ella no se muestra número de semana.
+  const semana = semestre?.semana_actual?.estado === "en_curso" ? semestre.semana_actual.numero : null;
   const migas = migasDe(pathname, search, config);
 
   const alternarColapso = () =>

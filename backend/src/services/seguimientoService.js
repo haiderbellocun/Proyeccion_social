@@ -10,8 +10,8 @@
 // Un entregable «enviado durante la semana» aunque estuviera programado para otra se cuenta APARTE (`enviados_fuera_del_periodo`).
 // Zona horaria America/Bogotá (hoyBogota / fechaBogota). Sin migraciones ni tablas nuevas.
 import {
-  ErrorNegocio, avanceAcumulado, buildMatrixStats, calcularMetricas, etiquetaMes, evolucionAcumulada, fechaBogota, hoyBogota, itemParaApi,
-  loadAssignedInitiativesMap, loadMatrixForDocentes, round1, semanaActual, sumarDias,
+  ErrorNegocio, avanceAcumulado, buildMatrixStats, contextoCorte, etiquetaMes, evolucionAcumulada, fechaBogota, hoyBogota, itemParaApi,
+  loadAssignedInitiativesMap, loadMatrixForDocentes, metricasConNulos, round1, semanaActual, sumarDias,
 } from "./matrizService.js";
 import { construirAlcance, leerSemestreParam, resolverSemestre } from "./semestreAlcance.js";
 import { estadoEsquema } from "./permisos.js";
@@ -129,12 +129,8 @@ function coincideEstado(it, estado) {
   return k.estado === estado;
 }
 
-/** Métricas oficiales de un conjunto de ítems; los porcentajes son null cuando no hay ítems (nunca un 0 engañoso). */
-function metricas(items, hoy) {
-  const m = calcularMetricas(items, hoy);
-  if (m.total === 0) return { ...m, pct_reportado: null, pct_aprobado: null, pct_esperado: null, brecha_pct: null };
-  return m;
-}
+/** Métricas oficiales de un conjunto de ítems (matrizService.metricasConNulos): porcentajes null sin ítems, nunca un 0 engañoso. */
+const metricas = metricasConNulos;
 
 function resumenMetricas(m) {
   return {
@@ -142,6 +138,8 @@ function resumenMetricas(m) {
     observados: m.observados, borradores: m.borradores, no_iniciados: m.no_iniciados, vencidos: m.vencidos, exigibles: m.exigibles,
     pct_reportado: m.pct_reportado, pct_aprobado: m.pct_aprobado, pct_esperado: m.pct_esperado, brecha: m.brecha, brecha_pct: m.brecha_pct,
     horas_programadas: m.horas_programadas, horas_reportadas: m.horas_reportadas, horas_aprobadas: m.horas_aprobadas, semaforo: m.semaforo,
+    // Fase 2: contrato canónico (avance real, esperado, cumplimiento, brecha, semáforo y aplicabilidad).
+    cumplimiento_exigible: m.cumplimiento_exigible, exigibles_aprobados: m.exigibles_aprobados, indicadores: m.indicadores,
   };
 }
 
@@ -183,6 +181,7 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
   const calendario = semestre.calendario;
   const periodo = resolverPeriodo(f, calendario, hoy);
   const semActual = semanaActual(calendario, hoy);
+  const corte = contextoCorte(calendario, hoy);
   const ctx = await cargarContexto(db, semestre, hoy);
   // Alcance (R3): gestor, analista y pasante solo ven a sus docentes asignados; el resto de la pantalla se calcula sobre ese subconjunto.
   const entradas = (semestre.codigo ? await loadMatrixForDocentes(db, { semestre: semestre.codigo, hoy }) : [])
@@ -224,7 +223,7 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
   const filas = poblacion.map((e) => {
     const delPeriodo = e.items.filter((it) => enPeriodo(it, periodo));
     const mp = metricas(delPeriodo, hoy);
-    const ms = metricas(e.items, hoy);
+    const ms = metricas(e.items, hoy, corte);
     const fuera = periodo.desde
       ? e.items.filter((it) => !enPeriodo(it, periodo) && it.fecha_primer_envio && fechaBogota(it.fecha_primer_envio) >= periodo.desde && fechaBogota(it.fecha_primer_envio) <= periodo.hasta).length
       : 0;
@@ -258,7 +257,7 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
 
   // 3) tarjetas (misma población que la tabla antes del filtro de estado)
   const mPeriodo = metricas(itemsPeriodo, hoy);
-  const mSemestre = metricas(itemsPoblacion, hoy);
+  const mSemestre = metricas(itemsPoblacion, hoy, corte);
   const programadosSemanaActual = semActual.estado === "en_curso" ? itemsPoblacion.filter((it) => Number(it.semana_numero) === semActual.numero).length : null;
   const tarjetas = {
     docentes: poblacion.length,
@@ -276,6 +275,9 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
       programados: mSemestre.total, reportados: mSemestre.reportados, aprobados: mSemestre.aprobados,
       pct_reportado: mSemestre.pct_reportado, pct_aprobado: mSemestre.pct_aprobado, pct_esperado: mSemestre.pct_esperado,
       brecha_pct: mSemestre.brecha_pct, brecha: mSemestre.brecha, exigibles: mSemestre.exigibles,
+      cumplimiento_exigible: mSemestre.cumplimiento_exigible, exigibles_aprobados: mSemestre.exigibles_aprobados,
+      // Consolidado ponderado de la población (Σ conteos): mismo contrato que cada docente.
+      indicadores: mSemestre.indicadores,
     },
     vencidos: mSemestre.vencidos,
     enviados_pendientes_revision: mSemestre.enviados_pendientes_revision,
@@ -296,11 +298,12 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
   }));
   const porGrupo = ctx.grupos.map((g) => {
     const entradasG = baseSinGrupo.filter((e) => e.docente.grupo_id === g.id);
-    const m = metricas(entradasG.flatMap((e) => e.items), hoy);
+    const m = metricas(entradasG.flatMap((e) => e.items), hoy, corte);
     return {
       id: g.id, nombre: g.nombre, docentes: entradasG.length, total: m.total, reportados: m.reportados, aprobados: m.aprobados,
       pct_reportado: m.pct_reportado, pct_aprobado: m.pct_aprobado, pct_esperado: m.pct_esperado, brecha_pct: m.brecha_pct,
       vencidos: m.vencidos, enviados_pendientes_revision: m.enviados_pendientes_revision, observados: m.observados, seleccionado: f.grupoId === g.id,
+      indicadores: m.indicadores,
     };
   });
   const estadoEntregables = {
@@ -364,13 +367,14 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
     }
     return [...grupos.values()].map(({ responsable, entradas: es }) => {
       const items = es.flatMap((x) => x.items);
-      const m = metricas(items, hoy);
+      const m = metricas(items, hoy, corte);
       const ids = new Set(es.flatMap((x) => (iniciativasPorDocente.get(x.docente.id) ?? []).map((i) => i.id)));
       return {
         responsable, docentes: es.length, iniciativas: ids.size, programados: m.total,
         pendientes: items.filter((i) => i.clasificacion.requiere_accion_docente && !i.clasificacion.vencido).length,
         vencidos: m.vencidos, en_revision: m.enviados_pendientes_revision, aprobados: m.aprobados, observados: m.observados,
         avance_real_pct: m.pct_aprobado, avance_esperado_pct: m.pct_esperado, brecha_pp: m.brecha_pct,
+        cumplimiento_pct: m.indicadores.cumplimiento_pct, aplicabilidad: m.indicadores.aplicabilidad,
       };
     }).sort((a, b) => (a.responsable == null) - (b.responsable == null) || (a.responsable?.nombre ?? "").localeCompare(b.responsable?.nombre ?? ""));
   };
@@ -430,7 +434,7 @@ export async function consultarSeguimientoDocente(db, docenteId, query = {}, { p
 
   const delPeriodo = items.filter((it) => enPeriodo(it, periodo));
   const mp = metricas(delPeriodo, hoy);
-  const ms = metricas(items, hoy);
+  const ms = metricas(items, hoy, contextoCorte(calendario, hoy));
   const fuera = periodo.desde
     ? items.filter((it) => !enPeriodo(it, periodo) && it.fecha_primer_envio && fechaBogota(it.fecha_primer_envio) >= periodo.desde && fechaBogota(it.fecha_primer_envio) <= periodo.hasta)
     : [];

@@ -633,6 +633,8 @@ async function compararSemestre(query) {
   assert.equal(d.metricas.vencidos, panel.tarjetas.vencidos);
   assert.equal(d.metricas.enviados_pendientes_revision, panel.tarjetas.enviados_pendientes_revision);
   assert.equal(d.metricas.observados, panel.tarjetas.observados);
+  // Fase 2 (caso 16): el contrato canónico consolidado de la API es idéntico al del panel.
+  assert.deepEqual(d.metricas.indicadores, t.indicadores, "contrato canónico `indicadores` idéntico al consolidado del panel");
   assert.deepEqual(d.avance_acumulado, panel.avance_acumulado, "avance acumulado idéntico");
   assert.deepEqual(d.evolucion_acumulada, panel.graficos.evolucion_acumulada, "evolución acumulada idéntica");
   assert.deepEqual(d.alcance, panel.alcance, "bloque de alcance idéntico (limitaciones históricas)");
@@ -661,6 +663,7 @@ test("indicadores por docente, por grupo y por responsable IGUALES a la tabla, p
     const a = porDocente.find((x) => x.docente.id === String(fila.id));
     assert.ok(a, `docente ${fila.id}`);
     assert.deepEqual(elegir(a.metricas, CLAVES_RESUMEN), elegir(fila.semestre, CLAVES_RESUMEN), `métricas del docente ${fila.id}`);
+    assert.deepEqual(a.metricas.indicadores, fila.semestre.indicadores, `contrato canónico del docente ${fila.id}`);
   }
   const grupos = (await get(`/indicadores/grupos?semestre=${SC}`)).cuerpo.datos;
   assert.equal(grupos.length, 3, "incluye el grupo inactivo");
@@ -672,6 +675,7 @@ test("indicadores por docente, por grupo y por responsable IGUALES a la tabla, p
         enviados_pendientes_revision: a.metricas.enviados_pendientes_revision, observados: a.metricas.observados },
       { docentes: g.docentes, total: g.total, reportados: g.reportados, aprobados: g.aprobados, pct_reportado: g.pct_reportado, pct_aprobado: g.pct_aprobado,
         pct_esperado: g.pct_esperado, brecha_pct: g.brecha_pct, vencidos: g.vencidos, enviados_pendientes_revision: g.enviados_pendientes_revision, observados: g.observados });
+    assert.deepEqual(a.metricas.indicadores, g.indicadores, `contrato canónico del grupo ${g.id}`);
   }
   for (const tipo of ["analista", "gestor"]) {
     const api = (await get(`/indicadores/responsables?semestre=${SC}&tipo=${tipo}`)).cuerpo.datos;

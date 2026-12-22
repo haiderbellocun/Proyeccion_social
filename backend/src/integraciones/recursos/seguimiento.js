@@ -1,5 +1,6 @@
 // Entregables (matriz docente × plantilla, con los «no iniciado» virtuales) e indicadores. TODA cifra sale de la lógica oficial de ProySocial:
-//   loadMatrixForDocentes (con el lote `docenteIds`) → mapMatrixRows → clasificarItem; calcularMetricas; avanceAcumulado; evolucionAcumulada;
+//   loadMatrixForDocentes (con el lote `docenteIds`) → mapMatrixRows → clasificarItem; metricasConNulos (motor canónico services/indicadores.js);
+//   avanceAcumulado; evolucionAcumulada;
 //   construirAlcance; resolverSemestre. No se redefine ninguna fórmula.
 //
 // Población (la misma de /admin/seguimiento): docentes cuyo grupo VIGENTE pertenece al semestre consultado. Limitación histórica conservada
@@ -9,8 +10,8 @@
 // ítem (clasificación, horas, semana y fechas), suficiente para las funciones oficiales.
 import { Router } from "express";
 import {
-  avanceAcumulado, calcularMetricas, evolucionAcumulada, fechaBogota, hoyBogota, loadAssignedInitiativesMap, loadMatrixForDocentes,
-  parseEvidencias, resolverRequisitoEvidencia,
+  avanceAcumulado, contextoCorte, evolucionAcumulada, fechaBogota, hoyBogota, loadAssignedInitiativesMap, loadMatrixForDocentes,
+  metricasConNulos, parseEvidencias, resolverRequisitoEvidencia,
 } from "../../services/matrizService.js";
 import { construirAlcance, resolverSemestre } from "../../services/semestreAlcance.js";
 import { mapaResponsables } from "../../services/responsablesService.js";
@@ -61,12 +62,11 @@ const compacto = (it) => ({
   fecha_primer_envio: it.fecha_primer_envio, aprobado_en: it.aprobado_en, revisado_en: it.revisado_en,
 });
 
-/** Igual que /admin/seguimiento: porcentajes null cuando no hay ítems (nunca un 0 % engañoso). */
-function metricas(items, hoy) {
-  const m = calcularMetricas(items, hoy);
-  if (m.total === 0) return { ...m, pct_reportado: null, pct_aprobado: null, pct_esperado: null, brecha_pct: null };
-  return m;
-}
+/**
+ * Igual que /admin/seguimiento (misma función, matrizService.metricasConNulos): porcentajes null cuando no hay ítems. Fase 2: agrega, sin
+ * quitar campos, `pendientes` y el contrato canónico `indicadores` (avance real/esperado, cumplimiento, brecha, semáforo, aplicabilidad).
+ */
+const metricas = (items, hoy, calendario = null) => metricasConNulos(items, hoy, contextoCorte(calendario, hoy));
 
 async function semestreDe(ctx, codigo) {
   const s = await resolverSemestre(ctx.db, codigo);
@@ -234,7 +234,7 @@ export function routerSeguimiento(ctx) {
         semestre: semestreMeta(s),
         filtros: { docente_id: f.docente_id, grupo_id: f.grupo_id, programa_id: f.programa_id, escuela_id: f.escuela_id, semana: f.semana },
         docentes,
-        metricas: metricas(items, hoy),
+        metricas: metricas(items, hoy, s.calendario),
         avance_acumulado: avanceAcumulado(items, { calendario: s.calendario, hoy, semana: f.semana }),
         evolucion_acumulada: evolucionAcumulada(items, { calendario: s.calendario, hoy }),
         alcance,
@@ -270,7 +270,7 @@ export function routerSeguimiento(ctx) {
           grupo_id: idTexto(e.docente.grupo_id),
           programa_id: idTexto(e.docente.programa_id),
           tipo_docente: e.docente.tipo_docente,
-          metricas: metricas(e.items, hoy),
+          metricas: metricas(e.items, hoy, e.calendario),
           avance_acumulado: avanceAcumulado(e.items, { calendario: e.calendario, hoy, semana: f.semana }),
         }));
       }
@@ -302,7 +302,7 @@ export function routerSeguimiento(ctx) {
         });
         filas = grupos.map((g) => {
           const acc = porGrupo.get(Number(g.id));
-          return { grupo: { id: idTexto(g.id), nombre: g.nombre, activo: g.activo !== false }, docentes: acc.docentes, metricas: metricas(acc.items, hoy) };
+          return { grupo: { id: idTexto(g.id), nombre: g.nombre, activo: g.activo !== false }, docentes: acc.docentes, metricas: metricas(acc.items, hoy, s.calendario) };
         });
       }
       enviarPagina(ctx, res, filas, { limite: filas.length, siguiente_cursor: null, hay_mas: false }, { semestre: s.codigo });
@@ -335,7 +335,7 @@ export function routerSeguimiento(ctx) {
           }
         });
         filas = [...grupos.values()].map((g) => {
-          const m = metricas(g.items, hoy);
+          const m = metricas(g.items, hoy, s.calendario);
           return {
             responsable: g.responsable ? { id: idTexto(g.responsable.id), nombre_completo: g.responsable.nombre, estado: g.responsable.estado } : null,
             tipo: f.tipo,
@@ -345,6 +345,8 @@ export function routerSeguimiento(ctx) {
             pendientes: g.items.filter((i) => i.clasificacion.requiere_accion_docente && !i.clasificacion.vencido).length,
             vencidos: m.vencidos, en_revision: m.enviados_pendientes_revision, aprobados: m.aprobados, observados: m.observados,
             avance_real_pct: m.pct_aprobado, avance_esperado_pct: m.pct_esperado, brecha_pp: m.brecha_pct,
+            // Fase 2 (aditivo; mismo cálculo que por_responsable del panel).
+            cumplimiento_pct: m.indicadores.cumplimiento_pct, aplicabilidad: m.indicadores.aplicabilidad,
           };
         }).sort((a, b) => (a.responsable == null) - (b.responsable == null) || (a.responsable?.nombre_completo ?? "").localeCompare(b.responsable?.nombre_completo ?? ""));
       }

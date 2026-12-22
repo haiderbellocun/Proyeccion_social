@@ -3,6 +3,7 @@ import { ETIQUETA_ROL, permisosEfectivos } from "../services/permisos.js";
 import { AVISO_PRUEBAS, demoPruebas } from "../config/demo.js";
 import { OAuth2Client } from "google-auth-library";
 import { pool } from "../db.js";
+import { hoyBogota, normalizarCalendario, semanaActual } from "../services/matrizService.js";
 import {
   createSessionToken,
   publicUser,
@@ -163,6 +164,9 @@ router.get("/me", requireAuth, async (req, res) => {
       `
     );
     const semester = semesterResult.rows[0] || null;
+    // Fase 2: la semana académica la calcula el backend (America/Bogota); la interfaz no usa la hora del navegador como fuente de verdad.
+    const hoy = hoyBogota();
+    const calendario = semester ? normalizarCalendario(semester) : null;
     res.json({
       user: publicUser(req.user),
       // Permisos efectivos del rol (la interfaz solo decide qué mostrar; el servidor los vuelve a aplicar en cada petición).
@@ -175,6 +179,8 @@ router.get("/me", requireAuth, async (req, res) => {
             ...semester,
             fecha_inicio: toDateOnly(semester.fecha_inicio),
             fecha_fin: toDateOnly(semester.fecha_fin),
+            hoy,
+            semana_actual: semanaActual(calendario, hoy),
           }
         : null,
     });

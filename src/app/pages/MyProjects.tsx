@@ -6,6 +6,7 @@ import { useCurrentUser } from "../hooks/useCurrentUser";
 import { API_BASE, apiFetch as fetch } from "../config/api";
 import { notify } from "../lib/notify";
 import { Bullet } from "../components/b2/Bullet";
+import { formatoPct } from "../lib/indicadores";
 import { IBuscar, IChevR, IMaletin } from "../components/b2/icons";
 import { fechaCorta, fechaLarga, useMedia } from "../components/b2/matriz-util";
 import { Dl, enControl, Estado, Inspector, type Kind } from "../components/b2/ui";
@@ -17,7 +18,8 @@ type DocenteProject = {
   type: Tipo;
   tipoBD: string;
   hours: number | null;
-  progress: number;
+  /** % reportado del backend; null = la iniciativa no tiene entregables (no se muestra como 0 %). */
+  progress: number | null;
   status: "active" | "delayed";
   estadoBD: string;
   description: string;
@@ -64,7 +66,7 @@ export default function MyProjects() {
         type: row.tipo === "convenio" ? "agreement" : row.tipo === "actividad" ? "activity" : "project",
         tipoBD: String(row.tipo ?? ""),
         hours: row.horas_totales ?? null,
-        progress: Number(row.porcentaje_avance ?? 0),
+        progress: row.porcentaje_avance == null ? null : Number(row.porcentaje_avance),
         status: row.estado === "en_ejecucion" ? "active" : "delayed",
         estadoBD: String(row.estado ?? ""),
         description: row.descripcion || "",
@@ -149,7 +151,7 @@ export default function MyProjects() {
                       <span className="b2-ml-t">
                         <span className="b2-ml-n">{p.name}</span>
                         <span className="b2-ml-e"><Estado kind={kindEstado(p)} label={labelEstado(p)} /><span className="b2-ml-ev">{tipoLabel(p)}</span></span>
-                        <span className="b2-ml-m">{p.done}/{p.total} entregables · {Math.round(p.progress)}% · {p.program}</span>
+                        <span className="b2-ml-m">{p.done}/{p.total} entregables · {formatoPct(p.progress == null ? null : Math.round(p.progress))} · {p.program}</span>
                       </span>
                       <span className="b2-ml-f"><span className="b2-ml-fl">Fin</span>{p.deadline ? fechaCorta(p.deadline) : "—"}</span>
                     </button>

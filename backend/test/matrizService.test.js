@@ -178,15 +178,22 @@ test("sin exigibles no hay división por cero", () => {
   const m = calcularMetricas([fila("2026-12-01")], HOY);
   assert.equal(m.cumplimiento_exigible, null);
   assert.equal(m.semaforo, "sin_exigibles");
-  assert.equal(resumenParaApi(m).cumplimiento_esperado, 100);
+  // Fase 2 (cambio intencional, PLAN §7.5): sin exigibles el cumplimiento NO es 100 % sino no calculable (null) y «no_aplica».
+  assert.equal(resumenParaApi(m).cumplimiento_esperado, null);
+  assert.equal(m.indicadores.aplicabilidad, "no_aplica");
+  assert.equal(m.indicadores.cumplimiento_pct, null);
   assert.equal(calcularMetricas([], HOY).semaforo, "sin_datos");
 });
 
-test("semáforo según cumplimiento reportado sobre lo exigible", () => {
+// Fase 2 (cambio intencional, PLAN §7.1): el semáforo usa el cumplimiento de APROBACIONES definitivas sobre lo exigible, ya no lo reportado.
+// Umbrales sin cambios (80 / 50). Antes: semaforoRiesgo({ cumplimiento_reportado_exigible: 80 }) = "verde".
+test("semáforo según cumplimiento aprobado sobre lo exigible (no según lo reportado)", () => {
   const base = { total: 10, exigibles: 10 };
-  assert.equal(semaforoRiesgo({ ...base, cumplimiento_reportado_exigible: 80 }), "verde");
-  assert.equal(semaforoRiesgo({ ...base, cumplimiento_reportado_exigible: 79.9 }), "amarillo");
-  assert.equal(semaforoRiesgo({ ...base, cumplimiento_reportado_exigible: 49.9 }), "rojo");
+  assert.equal(semaforoRiesgo({ ...base, cumplimiento_exigible: 80 }), "verde");
+  assert.equal(semaforoRiesgo({ ...base, cumplimiento_exigible: 79.9 }), "amarillo");
+  assert.equal(semaforoRiesgo({ ...base, cumplimiento_exigible: 49.9 }), "rojo");
+  // Todo reportado pero nada aprobado: rojo (antes, verde).
+  assert.equal(semaforoRiesgo({ ...base, cumplimiento_exigible: 0, cumplimiento_reportado_exigible: 100 }), "rojo");
 });
 
 test("indicadores individuales y consolidados usan el mismo criterio", () => {

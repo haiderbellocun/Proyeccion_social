@@ -246,7 +246,7 @@ try {
     const ta = await filasTabla(p, "Docentes con menor avance");
     const at = M.top_atrasados;
     ok(`métricas atrasados: ${at.length} filas (máx. 10) = API`, ta.filas.length === Math.min(10, at.length), `${ta.filas.length}`);
-    const etiquetaSem = { rojo: "Crítico", amarillo: "En riesgo", verde: "En regla", sin_exigibles: "Sin vencimientos", sin_datos: "Sin matriz" };
+    const etiquetaSem = { rojo: "Crítico", amarillo: "En riesgo", verde: "En regla", sin_exigibles: "No aplica", sin_datos: "Sin matriz" };
     for (const d of at) {
       const f = ta.filas.find((x) => x[0].startsWith(d.nombre));
       const ix = (h) => ta.cabeceras.indexOf(h);

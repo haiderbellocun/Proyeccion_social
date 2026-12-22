@@ -11,6 +11,7 @@ import {
   IBuscar, ICalendario, IChevD, IChevR, IColumnas, IContraer, IExpandirTodo, IFiltro, IKebab, ISeguimiento, IAbajo, IArriba,
 } from "./icons";
 import { Bullet } from "./Bullet";
+import { ETIQUETAS_INDICADOR } from "../../lib/indicadores";
 import { Dl, enControl, Estado, EstadoIcon, Inspector, Menu, Popover, type Kind } from "./ui";
 import {
   addDays, armarCalendario, dias, esFecha, ESTATUS_LABEL, ESTATUS_ORDEN, estatusDe, fechaCorta, fechaLarga, nombreMes, tipoEnlace, useMedia,
@@ -298,9 +299,9 @@ export function MatrizB2(props: MatrizB2Props) {
           {r && (
             <dl className="b2-mx-stats" aria-label="Indicadores de la matriz">
               <div><dt>Reportado</dt><dd>{r.total === 0 ? "—" : fmtPct(r.pct_reportado)}<small>{r.reportados}/{r.total}</small></dd></div>
-              <div><dt>Aprobado</dt><dd>{fmtPct(r.pct_aprobado)}<small>{r.aprobados}/{r.total}</small></dd></div>
-              <div><dt>Esperado a hoy</dt><dd>{fmtPct(r.pct_esperado)}<small>{r.esperado}/{r.total}</small></dd></div>
-              <div><dt>Cumplimiento exigible</dt><dd>{r.exigibles === 0 ? "—" : fmtPct(r.cumplimiento_exigible)}<small>{r.exigibles_aprobados}/{r.exigibles}</small></dd></div>
+              <div><dt title="Aprobados ÷ programados">{ETIQUETAS_INDICADOR.avance_real}</dt><dd>{r.total === 0 ? "—" : fmtPct(r.pct_aprobado)}<small>{r.aprobados}/{r.total}</small></dd></div>
+              <div><dt title="Exigibles a la fecha ÷ programados">{ETIQUETAS_INDICADOR.avance_esperado}</dt><dd>{fmtPct(r.pct_esperado)}<small>{r.esperado}/{r.total}</small></dd></div>
+              <div><dt title="Exigibles aprobados ÷ exigibles a la fecha">{ETIQUETAS_INDICADOR.cumplimiento}</dt><dd>{r.exigibles === 0 ? ETIQUETAS_INDICADOR.no_aplica : fmtPct(r.cumplimiento_exigible)}<small>{r.exigibles_aprobados}/{r.exigibles}</small></dd></div>
               <div><dt>Brecha</dt><dd className={r.brecha_entregables < 0 ? "b2-neg" : undefined} title="Entregables aprobados − esperados a la fecha">{signo(r.brecha_entregables)}<small>{r.brecha_pct > 0 ? "+" : ""}{r.brecha_pct} pts</small></dd></div>
               <div><dt>Horas</dt><dd>{r.horas_aprobadas}<small>aprob. / {r.horas_programadas} h · {r.horas_reportadas} rep.</small></dd></div>
               <div><dt>En revisión</dt><dd>{r.enviados_pendientes_revision}</dd></div>

@@ -7,6 +7,7 @@ import { API_BASE, apiFetch as fetch } from "../config/api";
 import { notify } from "../lib/notify";
 import { esHttp } from "../components/EnlaceEvidencia";
 import { Bullet } from "../components/b2/Bullet";
+import { ETIQUETAS_INDICADOR, formatoPct } from "../lib/indicadores";
 import { IChevL, IMaletin } from "../components/b2/icons";
 import { fechaCorta, fechaLarga } from "../components/b2/matriz-util";
 import { Estado, type Kind } from "../components/b2/ui";
@@ -16,6 +17,8 @@ type Semana = { id: number; numero: number; fecha_inicio: string; fecha_fin: str
 type InitiativeDetail = {
   id: number; titulo: string; descripcion: string | null; tipo: string; estado: string; fechaInicio: string | null; fechaFin: string | null;
   horasTotales: number | null; programa: string; coordinador: string; semanasDetalle: Semana[];
+  /** Fase 2: avance calculado por el backend con la regla canónica de estados (un observado o un borrador no cuenta como reportado). */
+  avance?: { total: number; reportados: number; aprobados: number; pct_reportado: number | null; pct_aprobado: number | null };
 };
 
 const TIPO: Record<string, string> = { convenio: "Convenio", actividad: "Actividad", proyecto: "Proyecto", capacitacion: "Capacitación" };
@@ -118,9 +121,12 @@ export default function ProjectDetail() {
   }
 
   const all = initiative.semanasDetalle.flatMap((s) => s.entregables);
-  const totalEnt = all.length;
-  const doneEnt = all.filter((e) => e.completado).length;
-  const pct = totalEnt > 0 ? Math.round((doneEnt / totalEnt) * 100) : 0;
+  // Fase 2: la interfaz solo formatea el avance del backend; sin entregables no hay porcentaje (nunca 0 %).
+  const totalEnt = initiative.avance?.total ?? all.length;
+  const doneEnt = initiative.avance?.reportados ?? 0;
+  const aprobEnt = initiative.avance?.aprobados ?? 0;
+  const pctRep = initiative.avance?.pct_reportado ?? null;
+  const pctApr = initiative.avance?.pct_aprobado ?? null;
   const tipoKey = (initiative.tipo || "").toLowerCase();
   const estadoKey = (initiative.estado || "").toLowerCase();
   const est: { label: string; kind: Kind } =
@@ -147,13 +153,13 @@ export default function ProjectDetail() {
         <div><dt>Inicio</dt><dd style={{ fontSize: 15 }}>{initiative.fechaInicio ? fechaLarga(initiative.fechaInicio) : "—"}</dd></div>
         <div><dt>Fin estimado</dt><dd style={{ fontSize: 15 }}>{initiative.fechaFin ? fechaLarga(initiative.fechaFin) : "—"}</dd></div>
         <div><dt>Horas</dt><dd>{initiative.horasTotales ?? "—"}<small>h</small></dd></div>
-        <div><dt>Entregables</dt><dd>{doneEnt}<small>/ {totalEnt} · {pct}%</small></dd></div>
+        <div><dt>Entregables</dt><dd>{doneEnt}<small>/ {totalEnt} · {formatoPct(pctRep)}</small></dd></div>
       </dl>
       {initiative.descripcion && <p className="b2-insp-p" style={{ whiteSpace: "pre-line" }}>{initiative.descripcion}</p>}
 
       <section className="b2-card" aria-label="Progreso">
-        <div className="b2-card-h"><h2>Progreso</h2><span className="b2-card-n">{doneEnt} de {totalEnt} entregables completados · {pct}%</span></div>
-        <div style={{ padding: "0 14px 14px" }}><Bullet rep={pct} nombre="Progreso de entregables" /></div>
+        <div className="b2-card-h"><h2>Progreso</h2><span className="b2-card-n">{totalEnt === 0 ? "Sin entregables programados" : `${doneEnt} de ${totalEnt} reportados · ${formatoPct(pctRep)} · ${aprobEnt} aprobados (${formatoPct(pctApr)})`}</span></div>
+        <div style={{ padding: "0 14px 14px" }}>{totalEnt === 0 ? <p className="b2-vacio">{ETIQUETAS_INDICADOR.no_aplica}: la iniciativa no tiene entregables programados.</p> : <Bullet rep={pctRep} apr={pctApr} nombre="Progreso de entregables" />}</div>
       </section>
 
       {initiative.semanasDetalle.length === 0 && <section className="b2-card"><p className="b2-vacio"><IMaletin width={16} height={16} style={{ verticalAlign: "-3px" }} /> Esta iniciativa todavía no tiene semanas con entregables.</p></section>}

@@ -6,6 +6,7 @@ import { API_BASE, apiFetch as fetch } from "../config/api";
 import { notify } from "../lib/notify";
 import { esHttp } from "../components/EnlaceEvidencia";
 import { Bullet } from "../components/b2/Bullet";
+import { ETIQUETAS_INDICADOR, formatoCumplimiento, formatoPct, textoAplicabilidad, tieneEntregables, type IndicadoresCanonicos } from "../lib/indicadores";
 import { Dl } from "../components/b2/ui";
 
 type PerfilPayload = {
@@ -13,7 +14,8 @@ type PerfilPayload = {
   programa: { id: number | null; nombre: string };
   escuela: { id: number | null; nombre: string };
   grupo_matriz: { id: number; nombre: string; horas_totales: number | null; num_proyectos: number; num_actividades: number; num_convenios_nuevos: number; num_convenios_dinamizados: number } | null;
-  stats: { total_plantillas: number; completados: number; porcentaje_avance: number };
+  /** porcentaje_avance = % reportado (alias histórico). Fase 2: `indicadores` es el contrato canónico del backend. */
+  stats: { total_plantillas: number; completados: number; porcentaje_avance: number; aprobados?: number; indicadores?: IndicadoresCanonicos };
 };
 
 function Contenedor({ children }: { children: React.ReactNode }) {
@@ -88,7 +90,8 @@ export default function TeacherProfile() {
 
   const iniciales = `${(perfil.nombre || "?")[0] || ""}${(perfil.apellido || "?")[0] || ""}`.toUpperCase();
   const nuevo = String(perfil.tipo_docente ?? "").toUpperCase() === "NUEVO";
-  const pct = Math.min(100, Math.max(0, perfil.stats.porcentaje_avance));
+  // Fase 2: mismas cifras y etiquetas que «Mi avance» del panel (reportado, avance real y esperado del backend); sin entregables no se dibuja un 0 %.
+  const ind = perfil.stats.indicadores ?? null;
   const driveCambiado = driveLink.trim() !== (perfil.link_drive || "").trim();
 
   return (
@@ -131,8 +134,12 @@ export default function TeacherProfile() {
       </div>
 
       <section className="b2-card" aria-labelledby="pf-av">
-        <div className="b2-card-h"><h2 id="pf-av">Avance semestral</h2><span className="b2-card-n">{perfil.stats.completados} de {perfil.stats.total_plantillas} entregables completados</span></div>
-        <div style={{ padding: "0 14px 14px" }}><Bullet rep={pct} nombre="Avance semestral" /></div>
+        <div className="b2-card-h"><h2 id="pf-av">Avance semestral</h2><span className="b2-card-n">{ind && tieneEntregables(ind)
+          ? `${ETIQUETAS_INDICADOR.avance_real} ${formatoPct(ind.avance_real_pct)} (${ind.aprobados} de ${ind.programados} aprobados) · ${ETIQUETAS_INDICADOR.avance_reportado.toLowerCase()} ${formatoPct(ind.avance_reportado_pct)} · ${ETIQUETAS_INDICADOR.cumplimiento.toLowerCase()} ${formatoCumplimiento(ind).toLowerCase()}`
+          : `${perfil.stats.completados} de ${perfil.stats.total_plantillas} entregables reportados`}</span></div>
+        <div style={{ padding: "0 14px 14px" }}>{ind && !tieneEntregables(ind)
+          ? <p className="b2-vacio">{textoAplicabilidad(ind.aplicabilidad)}</p>
+          : <Bullet rep={ind?.avance_reportado_pct ?? perfil.stats.porcentaje_avance} apr={ind?.avance_real_pct ?? null} esp={ind?.avance_esperado_pct ?? null} nombre="Avance semestral" />}</div>
       </section>
 
       <section className="b2-card" aria-labelledby="pf-drive">

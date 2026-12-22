@@ -4,11 +4,14 @@ import {
   ErrorNegocio,
   buildMatrixStats,
   calcularMetricas,
+  conteosDe,
+  contextoCorte,
   fechaBogota,
   hoyBogota,
   itemParaApi,
   loadAssignedInitiatives,
   loadMatrixForDocentes,
+  metricasDeDocentes,
   mesDeFecha,
   normalizarCalendario,
   resolverRequisitoEvidencia,
@@ -19,6 +22,7 @@ import {
   toDateOnlyISO,
 } from "../services/matrizService.js";
 import { aplicarRevisionAdmin, reabrirEntregable } from "../services/entregableWorkflowService.js";
+import { consolidar, indicadoresDesdeConteos } from "../services/indicadores.js";
 import { consultarSeguimiento, consultarSeguimientoDocente } from "../services/seguimientoService.js";
 import {
   cambiarGrupoTx,
@@ -239,34 +243,38 @@ router.get("/dashboard", async (req, res) => {
       };
     });
 
+    const corte = contextoCorte(calendarioActivo, hoy);
     const porDocente = docentes.map(({ docente, items, calendario }) => ({
       docente,
       items,
       calendario,
-      m: calcularMetricas(items, hoy),
+      m: calcularMetricas(items, hoy, corte),
     }));
 
+    // Fase 2: consolidado PONDERADO por programa (Σ conteos de sus docentes), no promedio de porcentajes.
     const porPrograma = new Map();
     for (const { docente, items, m } of porDocente) {
       if (!docente.programa_id || items.length === 0) continue;
-      const g = porPrograma.get(docente.programa_id) ?? { programa: docente.programa, docentes: 0, rep: 0, apr: 0, esp: 0 };
+      const g = porPrograma.get(docente.programa_id) ?? { programa: docente.programa, docentes: 0, conteos: [] };
       g.docentes += 1;
-      g.rep += m.pct_reportado;
-      g.apr += m.pct_aprobado;
-      g.esp += m.pct_esperado;
+      g.conteos.push(conteosDe(m));
       porPrograma.set(docente.programa_id, g);
     }
     const cumplimiento_por_programa = [...porPrograma.values()]
       .sort((a, b) => b.docentes - a.docentes || String(a.programa).localeCompare(String(b.programa)))
       .slice(0, 8)
-      .map((g) => ({
-        programa: g.programa || "Sin nombre",
-        porcentaje: round1(g.rep / g.docentes), // alias histórico = reportado
-        porcentaje_reportado: round1(g.rep / g.docentes),
-        porcentaje_aprobado: round1(g.apr / g.docentes),
-        porcentaje_esperado: round1(g.esp / g.docentes),
-        docentes: g.docentes,
-      }));
+      .map((g) => {
+        const ind = consolidar(g.conteos, corte);
+        return {
+          programa: g.programa || "Sin nombre",
+          porcentaje: ind.avance_reportado_pct, // alias histórico = reportado
+          porcentaje_reportado: ind.avance_reportado_pct,
+          porcentaje_aprobado: ind.avance_real_pct,
+          porcentaje_esperado: ind.avance_esperado_pct,
+          docentes: g.docentes,
+          indicadores: ind,
+        };
+      });
 
     const docentes_recientes = porDocente.map(({ docente, items, m }) => ({
       id: docente.id,
@@ -286,12 +294,13 @@ router.get("/dashboard", async (req, res) => {
       vencidos: m.vencidos,
       reportes_enviados: m.reportados,
       estado: items.length === 0 ? "sin_actividad" : m.vencidos > 0 ? "atrasado" : "al_dia",
+      indicadores: m.indicadores,
     }));
 
-    const conPlantilla = porDocente.filter((d) => d.items.length > 0);
-    // Sin docentes con matriz el promedio no es calculable: null (no 0).
-    const promedio = (campo) =>
-      conPlantilla.length ? round1(conPlantilla.reduce((s, d) => s + d.m[campo], 0) / conPlantilla.length) : null;
+    // Fase 2: los «promedios» del panel son el CONSOLIDADO PONDERADO de la población (Σ conteos), no la media de porcentajes por docente.
+    // Sin entregables en la población no es calculable: null (no 0).
+    const consolidado = consolidar(porDocente.map((d) => conteosDe(d.m)), corte);
+    const promedio = (campo) => consolidado[campo];
     const docentes_atrasados = docentes_recientes.filter((d) => d.estado === "atrasado").length;
     const rep0 = reportesR.rows[0] || {};
     const alcance = await construirAlcance(client, semestre, { hoy, vacio: docentes.length === 0 && Number(rep0.total ?? 0) === 0 });
@@ -306,9 +315,10 @@ router.get("/dashboard", async (req, res) => {
         reportes_observados: Number(rep0.observados ?? 0),
         docentes_atrasados,
         proyectos_activos: proyectosActivos,
-        avance_reportado_promedio: promedio("pct_reportado"),
-        avance_aprobado_promedio: promedio("pct_aprobado"),
-        avance_esperado_promedio: promedio("pct_esperado"),
+        avance_reportado_promedio: promedio("avance_reportado_pct"),
+        avance_aprobado_promedio: promedio("avance_real_pct"),
+        avance_esperado_promedio: promedio("avance_esperado_pct"),
+        consolidado,
         semaforo: {
           verde: docentes_recientes.filter((d) => d.semaforo === "verde").length,
           amarillo: docentes_recientes.filter((d) => d.semaforo === "amarillo").length,
@@ -598,8 +608,9 @@ router.get("/metricas", async (req, res) => {
     }));
 
     const docentesMatriz = semestre.codigo ? await loadMatrixForDocentes(client, { semestre: semestre.codigo, hoy }) : [];
+    const corte = contextoCorte(semestre.calendario, hoy);
     const porDocente = docentesMatriz
-      .map(({ docente, items }) => ({ docente, items, m: calcularMetricas(items, hoy) }))
+      .map(({ docente, items }) => ({ docente, items, m: calcularMetricas(items, hoy, corte) }))
       .filter((d) => d.items.length > 0);
 
     const gruposR = semestre.codigo
@@ -631,27 +642,32 @@ router.get("/metricas", async (req, res) => {
         porcentaje: total > 0 ? round1((reportados / total) * 100) : 0,
         porcentaje_aprobado: total > 0 ? round1((aprobadosG / total) * 100) : 0,
         porcentaje_esperado: total > 0 ? round1((esperado / total) * 100) : 0,
+        indicadores: consolidar(miembros.map((d) => conteosDe(d.m)), corte),
       };
     });
 
+    // Fase 2: consolidado PONDERADO por regional (Σ conteos), no promedio de porcentajes.
     const regionales = new Map();
     for (const d of porDocente) {
       const regional = (d.docente.regional || "").trim() || "Sin regional";
-      const g = regionales.get(regional) ?? { regional, docentes: 0, rep: 0, apr: 0 };
+      const g = regionales.get(regional) ?? { regional, docentes: 0, conteos: [] };
       g.docentes += 1;
-      g.rep += d.m.pct_reportado;
-      g.apr += d.m.pct_aprobado;
+      g.conteos.push(conteosDe(d.m));
       regionales.set(regional, g);
     }
     const por_regional = [...regionales.values()]
       .sort((a, b) => a.regional.localeCompare(b.regional))
-      .map((g) => ({
-        regional: g.regional,
-        docentes: g.docentes,
-        porcentaje_avance: round1(g.rep / g.docentes), // alias histórico = reportado
-        porcentaje_reportado: round1(g.rep / g.docentes),
-        porcentaje_aprobado: round1(g.apr / g.docentes),
-      }));
+      .map((g) => {
+        const ind = consolidar(g.conteos, corte);
+        return {
+          regional: g.regional,
+          docentes: g.docentes,
+          porcentaje_avance: ind.avance_reportado_pct, // alias histórico = reportado
+          porcentaje_reportado: ind.avance_reportado_pct,
+          porcentaje_aprobado: ind.avance_real_pct,
+          indicadores: ind,
+        };
+      });
 
     const top_atrasados = porDocente
       .slice()
@@ -673,6 +689,7 @@ router.get("/metricas", async (req, res) => {
         porcentaje_reportado: m.pct_reportado,
         porcentaje_aprobado: m.pct_aprobado,
         semaforo: m.semaforo,
+        indicadores: m.indicadores,
       }));
 
     const alcance = await construirAlcance(client, semestre, {
@@ -971,31 +988,7 @@ router.get("/docentes", async (req, res) => {
         p.nombre   AS programa_nombre,
         p.codigo   AS programa_codigo,
         COALESCE(e.nombre, 'Sin escuela') AS escuela_nombre,
-        gm.nombre AS grupo_matriz_nombre,
-        COALESCE(
-          ROUND(
-            (
-              100.0 * (
-                SELECT COUNT(*)::float
-                FROM proyecto_entregables pe2
-                -- Mismo criterio que matrizService: reportado = enviado (con completado) o aprobado,
-                -- contado una vez por entregable de la matriz del docente.
-                WHERE pe2.docente_id = u.id
-                  AND pe2.plantilla_id IN (SELECT id FROM plantilla_entregables WHERE grupo_id = u.grupo_matriz_id)
-                  AND (
-                    pe2.estado_revision = 'aprobado'
-                    OR (COALESCE(pe2.completado, false) AND pe2.estado_revision = 'enviado')
-                  )
-              )
-              / NULLIF(
-                (SELECT COUNT(*)::float FROM plantilla_entregables tplc WHERE tplc.grupo_id = u.grupo_matriz_id),
-                0
-              )
-            )::numeric,
-            1
-          ),
-          0
-        )::float AS porcentaje_avance
+        gm.nombre AS grupo_matriz_nombre
       FROM usuarios u
       LEFT JOIN programas p
         ON p.id = u.programa_id
@@ -1010,7 +1003,11 @@ router.get("/docentes", async (req, res) => {
       [limit, offset, idsAlcance(req)]
     );
 
-    const docentes = result.rows.map((row) => ({
+    // Fase 2: el avance sale del motor canónico (antes, una subconsulta SQL propia por docente). Una sola carga de matriz para la página.
+    const metricasPagina = await metricasDeDocentes(pool, result.rows.map((r) => Number(r.id)));
+    const docentes = result.rows.map((row) => {
+      const m = metricasPagina.get(Number(row.id))?.metricas ?? null;
+      return {
       id: row.id,
       name: `${row.nombre} ${row.apellido}`,
       email: row.correo,
@@ -1023,8 +1020,11 @@ router.get("/docentes", async (req, res) => {
       link_drive: row.link_drive || null,
       grupo_matriz_id: row.grupo_matriz_id || null,
       grupo_matriz_nombre: row.grupo_matriz_nombre || null,
-      porcentaje_avance: round1(row.porcentaje_avance ?? 0),
-    }));
+      // Alias histórico = % reportado de su matriz vigente. Sin entregables: null (antes 0, que se leía como «0 % de avance»).
+      porcentaje_avance: m && m.total > 0 ? m.pct_reportado : null,
+      indicadores: m ? m.indicadores : null,
+      };
+    });
 
     res.json({
       docentes,
@@ -4103,7 +4103,7 @@ router.get("/docentes/:docenteId/perfil", async (req, res) => {
     const row = user.rows[0];
 
     const vista = await loadAdminMatrix(docenteId);
-    const m = calcularMetricas(vista?.items ?? [], vista?.hoy);
+    const m = calcularMetricas(vista?.items ?? [], vista?.hoy, vista ? contextoCorte(vista.calendario, vista.hoy) : null);
 
     res.json({
       id: row.id,
@@ -4146,6 +4146,7 @@ router.get("/docentes/:docenteId/perfil", async (req, res) => {
         pct_aprobado: m.pct_aprobado,
         pct_esperado: m.pct_esperado,
         vencidos: m.vencidos,
+        indicadores: m.indicadores,
       },
     });
   } catch (error) {
@@ -4476,9 +4477,11 @@ router.get("/avance-consolidado", async (req, res) => {
     const docentes = semestre.codigo ? await loadMatrixForDocentes(pool, { semestre: semestre.codigo, grupoId, hoy }) : [];
 
     const meses = [];
+    const conteosPorDocente = [];
     const docentesPayload = docentes.map(({ docente, calendario, items }) => {
       const stats = buildMatrixStats(items, { hoy, calendario });
       const m = stats.resumen;
+      conteosPorDocente.push(conteosDe(m));
       const avancePorMes = stats.por_mes.map((month) => {
         if (month.mes && !meses.includes(month.mes)) meses.push(month.mes);
         return {
@@ -4526,21 +4529,17 @@ router.get("/avance-consolidado", async (req, res) => {
         entregables_vencidos: m.vencidos,
         ultimo_reporte: ultimoEnvio ? fechaBogota(ultimoEnvio) : null,
         semana_actual: stats.semana_actual.numero,
+        indicadores: m.indicadores,
       };
     });
 
     const n = docentesPayload.length;
-    // Sin población el promedio no es calculable: null (no 0).
-    const avg = (arr) =>
-      arr.length === 0 ? null : round1(arr.reduce((a, b) => a + b, 0) / arr.length);
-    const conGrupo = docentesPayload.filter((d) => d.total_entregables > 0);
-
+    // Fase 2: totales = CONSOLIDADO PONDERADO (Σ conteos de los docentes), no media de porcentajes. Sin entregables: null (no 0).
+    const consolidado = consolidar(conteosPorDocente, contextoCorte(semestre.calendario, hoy));
     const por_mes = meses.map((mes) => {
-      const vals = docentesPayload
-        .map((d) => d.avance_por_mes.find((month) => month.mes === mes))
-        .filter((month) => month && month.total > 0)
-        .map((month) => month.porcentaje);
-      return { mes, porcentaje: avg(vals) };
+      const filas = docentesPayload.map((d) => d.avance_por_mes.find((month) => month.mes === mes)).filter(Boolean);
+      const total = filas.reduce((s, f) => s + f.total, 0);
+      return { mes, porcentaje: total > 0 ? round1((100 * filas.reduce((s, f) => s + f.reportados, 0)) / total) : null };
     });
 
     const alcance = await construirAlcance(pool, semestre, { hoy, vacio: n === 0 });
@@ -4550,9 +4549,10 @@ router.get("/avance-consolidado", async (req, res) => {
       docentes: docentesPayload,
       totales: {
         docentes: n,
-        promedio_global: n > 0 ? round1(docentesPayload.reduce((s, d) => s + d.avance_global, 0) / n) : null,
-        promedio_aprobado: avg(conGrupo.map((d) => d.avance_aprobado)),
-        promedio_esperado: avg(conGrupo.map((d) => d.avance_esperado)),
+        promedio_global: consolidado.avance_reportado_pct,
+        promedio_aprobado: consolidado.avance_real_pct,
+        promedio_esperado: consolidado.avance_esperado_pct,
+        consolidado,
         con_retraso: docentesPayload.filter((d) => d.entregables_vencidos > 0).length,
         pendientes_revision: docentesPayload.reduce((s, d) => s + d.pendientes_revision, 0),
         semaforo: {

@@ -14,15 +14,17 @@ import { EstadoDeEntregable } from "../components/b2/EstadoEntregable";
 import { IChevR, IMas, ISeguimiento } from "../components/b2/icons";
 import { fechaCorta } from "../components/b2/matriz-util";
 import { EstadoIcon } from "../components/b2/ui";
+import { ETIQUETAS_INDICADOR, formatoCumplimiento, formatoPct } from "../lib/indicadores";
 
-type DashboardStats = { total: number; completed: number; pct: number; expectedPct: number; compliancePct: number; due: number; gap: number; aprobados?: number; approvedPct?: number };
+type DashboardStats = { total: number; completed: number; pct: number; expectedPct: number; compliancePct: number | null; due: number; gap: number; aprobados?: number; approvedPct?: number };
 type StatsByMonth = { month: string; total: number; done: number; aprobados?: number; pct: number; pct_aprobado?: number; expectedPct: number; active: boolean };
-type StatsByWeek = { semana: number; total: number; done: number; pct: number; pct_aprobado?: number; expectedPct: number };
+/** Fase 2: en semanas futuras `pct` y `pct_aprobado` son null (no se conocen); la gráfica deja el hueco en lugar de dibujar 0 %. */
+type StatsByWeek = { semana: number; total: number; done: number; pct: number | null; pct_aprobado?: number | null; expectedPct: number | null };
 type UpcomingItem = { id: number; entregable_id?: number | null; iniciativa: string; entregable: string; fechaInicio: string | null; fechaFin: string | null; semana: number; estado?: EstadoEntregable; vencido?: boolean; comentario_revision?: string | null };
 type Conteos = { pendientes: number; observados: number; vencidos: number; en_revision: number };
 type ActivityRow = { id: number; entregableId: number | null; category: string; deliverable: string; initiative: string; initiativeType: string; startDate: string | null; deadline: string | null; status: string; statusLabel: string; estado?: EstadoEntregable; vencido?: boolean };
 
-const EMPTY_STATS: DashboardStats = { total: 0, completed: 0, pct: 0, expectedPct: 0, compliancePct: 100, due: 0, gap: 0 };
+const EMPTY_STATS: DashboardStats = { total: 0, completed: 0, pct: 0, expectedPct: 0, compliancePct: null, due: 0, gap: 0 };
 type Filtro = "todos" | "pendientes" | "observados" | "vencidos" | "aprobados";
 const fecha = (v: string | null | undefined) => (v ? fechaCorta(v) : "—");
 const signo = (n: number) => (n < 0 ? `−${Math.abs(n)}` : n > 0 ? `+${n}` : "0");
@@ -110,7 +112,7 @@ export default function TeacherDashboard() {
   const nombre = currentUser?.nombre || "docente";
   const semanaHoy = semana?.estado === "en_curso" ? semana.numero : null;
   const sinMatriz = !loading && !error && s.total === 0 && activities.length === 0;
-  const semanal = byWeek.map((r) => ({ semana: r.semana, Reportado: r.pct, Aprobado: r.pct_aprobado ?? 0, Esperado: r.expectedPct }));
+  const semanal = byWeek.map((r) => ({ semana: r.semana, Reportado: r.pct, Aprobado: r.pct_aprobado ?? null, Esperado: r.expectedPct }));
 
   const q = busqueda.trim().toLowerCase();
   const cuenta = (f: (r: ActivityRow) => boolean) => activities.filter(f).length;
@@ -209,7 +211,7 @@ export default function TeacherDashboard() {
                         <CartesianGrid stroke={col.l} vertical={false} />
                         <XAxis dataKey="semana" tickFormatter={(v) => `S${v}`} tick={{ fontSize: 11, fill: col.t }} axisLine={false} tickLine={false} />
                         <YAxis tick={{ fontSize: 11, fill: col.t }} unit="%" domain={[0, 100]} axisLine={false} tickLine={false} />
-                        <Tooltip formatter={(v: number) => `${v}%`} labelFormatter={(v) => `Semana ${v}`} contentStyle={{ fontSize: 12, borderRadius: 6, border: `1px solid ${col.l}` }} />
+                        <Tooltip formatter={(v) => formatoPct(typeof v === "number" ? v : null)} labelFormatter={(v) => `Semana ${v}`} contentStyle={{ fontSize: 12, borderRadius: 6, border: `1px solid ${col.l}` }} />
                         {semanaHoy != null && <ReferenceLine x={semanaHoy} stroke={col.p} strokeDasharray="4 3" label={{ value: "Hoy", position: "insideTopRight", fontSize: 11, fill: col.p }} />}
                         <Area type="monotone" dataKey="Esperado" stroke={col.p} strokeWidth={2} strokeDasharray="5 4" fill="none" dot={false} />
                         <Area type="monotone" dataKey="Reportado" stroke={col.p} strokeWidth={2.5} fill={col.p} fillOpacity={0.1} dot={false} activeDot={{ r: 4 }} />
@@ -231,12 +233,14 @@ export default function TeacherDashboard() {
                       <p className="b2-hero-s">{s.completed} de {s.total} entregables enviados a revisión o aprobados</p>
                     </div>
                     <dl className="b2-kpis b2-kpis-3">
-                      <div><dt>Aprobado</dt><dd>{ind ? `${ind.pct_aprobado}%` : "—"}</dd><span className="b2-kpi-s">{ind ? `${ind.aprobados} de ${ind.total}` : "sin matriz"}</span></div>
-                      <div><dt>Esperado a hoy</dt><dd>{s.expectedPct}%</dd><span className="b2-kpi-s">{s.due} exigibles</span></div>
+                      <div><dt title="Aprobados ÷ programados">{ETIQUETAS_INDICADOR.avance_real}</dt><dd>{ind?.indicadores ? formatoPct(ind.indicadores.avance_real_pct) : "—"}</dd><span className="b2-kpi-s">{ind ? `${ind.aprobados} de ${ind.total} aprobados` : "sin matriz"}</span></div>
+                      <div><dt title="Entregables con fecha límite hasta hoy ÷ programados">{ETIQUETAS_INDICADOR.avance_esperado}</dt><dd>{ind?.indicadores ? formatoPct(ind.indicadores.avance_esperado_pct) : "—"}</dd><span className="b2-kpi-s">{s.due} exigibles a hoy</span></div>
                       <div><dt>Brecha</dt><dd className={(ind?.brecha_entregables ?? 0) < 0 ? "b2-txt-danger" : undefined} title="Aprobados − esperados a la fecha">{ind ? signo(ind.brecha_entregables) : "—"}</dd><span className="b2-kpi-s">entregables</span></div>
                     </dl>
                     <div className="b2-nota">
-                      {ind && ind.exigibles > 0 && ind.cumplimiento_exigible != null ? `Cumplimiento exigible ${Math.round(ind.cumplimiento_exigible)}% (${ind.exigibles_aprobados}/${ind.exigibles})` : "Sin entregables exigibles todavía"}
+                      {ind?.indicadores?.aplicabilidad === "aplica"
+                        ? `${ETIQUETAS_INDICADOR.cumplimiento} ${formatoCumplimiento(ind.indicadores)} (${ind.exigibles_aprobados} de ${ind.exigibles} exigibles aprobados)`
+                        : `${ETIQUETAS_INDICADOR.cumplimiento}: ${ETIQUETAS_INDICADOR.no_aplica.toLowerCase()}, aún no hay entregables exigibles`}
                       {ind ? ` · horas ${ind.horas_aprobadas}/${ind.horas_programadas} h aprobadas` : ""}
                     </div>
                   </>

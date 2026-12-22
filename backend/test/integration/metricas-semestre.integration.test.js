@@ -87,7 +87,8 @@ function refDocente(spec) {
   const pctRep = pct(c.reportados, c.total);
   const pctApr = pct(c.aprobados, c.total);
   const pctEsp = pct(c.exigibles, c.total);
-  const cumpl = c.exigibles > 0 ? pct(c.exigReportados, c.exigibles) : null;
+  // Fase 2 (cambio intencional, PLAN §7.1): el semáforo se calcula sobre el cumplimiento de APROBACIONES (antes, exigReportados).
+  const cumpl = c.exigibles > 0 ? pct(c.exigAprobados, c.exigibles) : null;
   const semaforo = c.exigibles === 0 ? "sin_exigibles" : cumpl >= SEMAFORO_UMBRALES.verde ? "verde" : cumpl >= SEMAFORO_UMBRALES.amarillo ? "amarillo" : "rojo";
   return { ...c, pctRep, pctApr, pctEsp, brecha: c.aprobados - c.exigibles, brechaPct: round1(pctApr - pctEsp), semaforo, horasProg: c.total * HORAS };
 }
@@ -401,15 +402,18 @@ test("6. Rankings, regionales y programas usan únicamente la población del sem
   for (const regional of ["Norte", "Sur"]) {
     const miembros = docentesDe("act").filter((k) => SPEC[k].regional === regional);
     assert.equal(regionales[regional].docentes, miembros.length);
-    assert.equal(regionales[regional].porcentaje_reportado, round1(miembros.reduce((s, k) => s + refs[k].pctRep, 0) / miembros.length));
-    assert.equal(regionales[regional].porcentaje_aprobado, round1(miembros.reduce((s, k) => s + refs[k].pctApr, 0) / miembros.length));
+    // Fase 2 (PLAN §7.4): consolidado PONDERADO = Σ numeradores ÷ Σ denominadores (antes, media de los porcentajes de cada docente).
+    const sum = (campo) => miembros.reduce((s, k) => s + refs[k][campo], 0);
+    assert.equal(regionales[regional].porcentaje_reportado, pct(sum("reportados"), sum("total")));
+    assert.equal(regionales[regional].porcentaje_aprobado, pct(sum("aprobados"), sum("total")));
   }
   const dash = await api(`/admin/dashboard?semestre=${SEM.act}`);
   const programas = por(dash.data.cumplimiento_por_programa, "programa");
   for (const p of ["P1", "P2"]) {
     const miembros = docentesDe("act").filter((k) => SPEC[k].prog === p);
     assert.equal(programas[`${M} Programa ${p}`].docentes, miembros.length, `programa ${p} solo con docentes del semestre`);
-    assert.equal(programas[`${M} Programa ${p}`].porcentaje_reportado, round1(miembros.reduce((s, k) => s + refs[k].pctRep, 0) / miembros.length));
+    const sum = (campo) => miembros.reduce((s, k) => s + refs[k][campo], 0);
+    assert.equal(programas[`${M} Programa ${p}`].porcentaje_reportado, pct(sum("reportados"), sum("total")));
   }
 });
 

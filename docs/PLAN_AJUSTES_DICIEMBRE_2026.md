@@ -4,7 +4,7 @@
 |---|---|
 | Diagnóstico | 22-dic-2026, sobre `integracion-bloque1-main` (HEAD `5502be8`) |
 | Rama de trabajo | `feat/ajustes-proysocial-diciembre-2026` (creada desde `integracion-bloque1-main` el 22-dic-2026) |
-| Estado | **Fase 0 cerrada · Fase 1 implementada y probada (sin commit)** · REQ-01…REQ-09 documentados, sin implementar |
+| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 (indicadores) implementada y probada, sin commit** · REQ-01…REQ-09 documentados, sin implementar |
 | Alcance | Código y pruebas locales. Sin despliegue, sin GCP, sin Cloud SQL, sin bases remotas, sin datos reales |
 
 > **Fuente de los requerimientos.** REQ-01…REQ-09 provienen del resumen de requerimientos socializados el martes 15 de diciembre de 2026, suministrado por el responsable del proyecto. **No es un acta formal firmada**: cualquier criterio marcado «por confirmar» debe ratificarse antes de implementarse.
@@ -15,7 +15,7 @@
 
 | Elemento | Estado |
 |---|---|
-| Rama activa | `feat/ajustes-proysocial-diciembre-2026` (sin `push`; sin commits propios aún) |
+| Rama activa | `feat/ajustes-proysocial-diciembre-2026` (sin `push`). Fase 1: commit `3e67280`. Fase 2: cambios locales sin commit |
 | Rama base | `integracion-bloque1-main` (`5502be8`), sincronizada con `origin` |
 | Stash | `stash@{0}` propuesta QA con invitaciones (descartada el 2-dic), intacta |
 | `gateway/` | **Excluida localmente** con `.git/info/exclude` (no con `.gitignore`, que es versionado). Ver 1.1 |
@@ -37,16 +37,19 @@
 
 Todas locales. Las de integración usan PostgreSQL local (`localhost:5433`): `proysocial_test` y bases desechables `proysocial_itest_*` / `proysocial_test_pre28`, creadas y eliminadas por las propias pruebas.
 
-| Verificación | Línea base (22-dic, antes) | Después de la fase 1 |
-|---|---|---|
-| `npx tsc --noEmit` | OK | OK |
-| `vite build` (producción) | OK | OK |
-| Backend unitarias `npm test` | 93/93 | **101/101** (+8) |
-| API institucional `npm run test:integraciones` | 46/46 | 46/46 |
-| Integración protegida `npm run test:integration:protegidos` | 121/121 | **128/128** (+7) |
-| Frontend unitarias `npm run test:frontend` (nuevo) | — | **13/13** (+13) |
-| **Total** | **260** | **288** (ninguna prueba eliminada ni omitida) |
-| E2E `e2e/suites/roles-ui.mjs` (compila el frontend actual) | 54/54 (2-dic) | 54/54 |
+| Verificación | Línea base (22-dic, antes) | Después de la fase 1 | Después de la fase 2 |
+|---|---|---|---|
+| `npx tsc --noEmit` | OK | OK | OK |
+| `vite build` (producción) | OK | OK | OK |
+| Backend unitarias `npm test` | 93/93 | **101/101** (+8) | **118/118** (+17) |
+| API institucional `npm run test:integraciones` | 46/46 | 46/46 | 46/46 |
+| Integración protegida `npm run test:integration:protegidos` | 121/121 | **128/128** (+7) | **137/137** (+9, suite nueva) |
+| Frontend unitarias `npm run test:frontend` (nuevo) | — | **13/13** (+13) | **20/20** (+7) |
+| **Total** | **260** | **288** (ninguna prueba eliminada ni omitida) | **321** (ninguna eliminada ni omitida) |
+| E2E `e2e/suites/roles-ui.mjs` (compila el frontend actual) | 54/54 (2-dic) | 54/54 | 54/54 |
+| Suites aisladas (`test-aislado.js`: metricas-semestre, historial-asignaciones, bloque1, integraciones, integraciones-rol) | — | 68 ✔ · **6 ✖ preexistentes** · 19 omitidas | 68 ✔ · las **mismas 6 ✖** · 19 omitidas (0 fallas nuevas) |
+
+Las 6 fallas de las suites aisladas existen igual en `3e67280` (comprobado en un worktree temporal ya eliminado): dependen de la fecha (el semestre sintético «actual» empieza hoy − 35 días y se solapa con uno sembrado). `bloque1` exige `proysocial_test` y, ejecutada allí, falla igual en `3e67280` y en la fase 2 (9 de 19, mismas pruebas). Quedan como deuda de pruebas, no como regresión.
 
 `migrate.js --verificar` sobre la base local antigua `app_proyecion`: solo lectura, 0 aplicadas · 37 pendientes; antes y después `schema_migrations` no existe (no se creó). **No se aplicaron las 37 migraciones.**
 
@@ -73,13 +76,15 @@ Todas locales. Las de integración usan PostgreSQL local (`localhost:5433`): `pr
 | P0-03 | Una compuerta pendiente no detenía las migraciones posteriores | **Corregido** (§5.3) |
 | P1-01 | Botones y enlaces que el backend rechaza (Importar matriz, mensaje al docente, atajos a Administración/Indicadores/Revisión, semestres históricos) | **Corregido** (§5.4) |
 | P1-02 | Limpieza de sesión incompleta (`proysocial:demo`, banderas en 401, `TOKEN_KEY` duplicado) | **Corregido** (§5.5) |
-| IND | Cálculos paralelos de indicadores (segunda fuente de verdad, §4.1) | Pendiente · fase 2 (reglas §7) |
+| IND | Cálculos paralelos de indicadores (segunda fuente de verdad, §4.1) | **Resuelto en fase 2** (ver `docs/INDICADORES_CANONICOS.md`); fórmulas pendientes de ratificación |
 | SEG-1 | La guarda de alcance solo reconoce `/docentes/:id` y `/seguimiento/docentes/:id` (`permisos.js:175`) | Pendiente · obligatorio al crear endpoints de REQ-03/04/06 |
 | SEG-2 | Sin límite de intentos en `/auth/google` ni en la API principal | Pendiente |
 | SEG-3 | Revisión con «Todos los semestres» (sin `?semestre=`): el backend devuelve también semestres anteriores a gestor/analista dentro de su alcance | Pendiente · decisión (no se cambió el backend) |
 | MANT | `admin.js` monolítico; 12 páginas `*Tinta.tsx` sin ruta; sin linter | Pendiente (fuera de alcance de esta fase) |
 
 ### 4.1 Cálculos paralelos de indicadores (fase 2)
+
+> **Estado:** los 10 puntos están resueltos o clasificados en `docs/INDICADORES_CANONICOS.md` §2 (inventario completo de 18 filas). El #3 se conserva a propósito como métrica operativa de la cola de revisión, separada de los indicadores.
 
 | # | Lugar | Divergencia |
 |---|---|---|
@@ -175,7 +180,9 @@ Lógica nueva en `backend/scripts/migrador.js`; `migrate.js` conserva la lista o
 
 | Riesgo | Mitigación / siguiente paso |
 |---|---|
-| Segunda fuente de verdad en indicadores (§4.1) | Fase 2 con las reglas de §7 una vez ratificadas; pruebas de contrato entre `/admin/metricas`, `/admin/seguimiento`, API institucional y `buildMatrixStats` |
+| Fórmulas de la fase 2 sin ratificar (semáforo sobre aprobaciones, ponderación, «No aplica») | Ratificación institucional **antes del despliegue** (`INDICADORES_CANONICOS.md` §8). Aviso a usuarios: más docentes en amarillo/rojo mientras haya cola de revisión |
+| Alias obsoletos `avance_real` / `porcentaje_real` (= reportado) en respuestas públicas | Se conservan por compatibilidad; retirar en un contrato v2 con aviso a los consumidores de la API |
+| Fallas preexistentes de las suites aisladas (dependientes de la fecha) | Fijar la fecha de las suites (`hoy` inyectable) en una tarea de mantenimiento |
 | SEG-1: endpoints nuevos con id de docente accesibles a roles con alcance | Para REQ-03/04/06: entrada en `RUTAS_ADMIN` + chequeo de alcance + prueba en `roles-responsables` |
 | SEG-3: «Todos los semestres» en Revisión devuelve historia a perfiles sin `seguimiento.historico` | Decidir si el backend debe limitar al semestre activo cuando no hay `?semestre=` (cambio de permisos: requiere autorización) |
 | Ejecutor: el job de despliegue fallará (código 3) si se añade una migración detrás de compuertas pendientes | Es intencional; documentar en el procedimiento de despliegue y aplicar las compuertas autorizadas primero |
@@ -185,7 +192,7 @@ Lógica nueva en `backend/scripts/migrador.js`; `migrate.js` conserva la lista o
 
 ## 7. Reglas propuestas para la unificación de indicadores (pendientes de ratificación institucional)
 
-**Ninguna fórmula de `matrizService` se modifica en esta fase.** Propuesta para la fase 2:
+**Implementadas en la fase 2** (detalle y contrato en `docs/INDICADORES_CANONICOS.md`). Siguen **pendientes de ratificación institucional antes del despliegue**:
 
 1. **Semáforo de cumplimiento** sobre **aprobaciones definitivas**, no sobre lo reportado. Cambia `semaforoRiesgo` (hoy usa `cumplimiento_reportado_exigible`).
 2. **Lo reportado y lo preaprobado** son métricas operativas independientes. Se muestran y se exportan, pero no determinan el semáforo ni el avance real. «Preaprobado» existe solo tras REQ-06.
@@ -203,8 +210,8 @@ Lógica nueva en `backend/scripts/migrador.js`; `migrate.js` conserva la lista o
 ### Fase 1 — Correcciones de la auditoría ✔ (pendiente de commit)
 P0-01, P0-02, P0-03, P1-01, P1-02 (§5).
 
-### Fase 2 — Unificación de indicadores
-Requiere ratificar §7. Mover los cálculos de §4.1 a `matrizService`/`seguimientoService` y hacer que el frontend consuma valores del servidor (incluida la semana actual).
+### Fase 2 — Unificación de indicadores ✔ (pendiente de commit y de ratificación)
+Motor puro `backend/src/services/indicadores.js` reutilizado por `matrizService` (fuente de verdad); contrato `indicadores` v1 en seguimiento, panel, métricas, avance consolidado, Administración › Docentes, perfiles, matriz, portal docente y API institucional; consolidados ponderados; semáforo sobre aprobaciones; semana y fecha de corte del backend (America/Bogota) en `/auth/me`; frontend solo formatea (`src/app/lib/indicadores.ts`). Sin migraciones, sin cambios de permisos ni del flujo de aprobación.
 
 ### Fase 3 — Requerimientos del 15-dic (orden propuesto)
 1. **3A (permisos y flujo):** REQ-05, luego REQ-06. Cambian roles y estados y condicionan REQ-01/03/04.

@@ -42,12 +42,6 @@ const corta = (iso: string) => {
   return m.length === 3 && m[1] >= 1 ? `${m[2]} ${MES[m[1] - 1]}` : iso;
 };
 
-/** Semana local con la misma lógica que ya usaba el shell anterior; las pantallas publican la del backend cuando cargan. */
-function semanaLocal(fechaInicio: string, numeroSemanas: number): number {
-  const inicio = new Date(`${fechaInicio}T00:00:00`);
-  const dias = Math.floor((Date.now() - inicio.getTime()) / 86_400_000);
-  return Math.max(1, Math.min(numeroSemanas, Math.floor(dias / 7) + 1));
-}
 
 interface PerfilCtx { programa: string | null; regional: string | null; grupo: string | null; horas: number | null; tipo: string | null; drive: string | null }
 
@@ -209,8 +203,11 @@ function Contexto({ rol, perfil }: { rol: RolShell; perfil: PerfilCtx | null }) 
   const user = useCurrentUser();
   const { semana, puedeRecargar, recargar } = useB2();
   const enCurso = semana?.estado === "en_curso" && semana.numero != null;
-  const numero = enCurso ? semana!.numero! : semestre ? semanaLocal(semestre.fecha_inicio, semestre.numero_semanas) : null;
-  const total = enCurso ? semana!.total_semanas ?? semestre?.numero_semanas : semestre?.numero_semanas;
+  // Fase 2: sin semana publicada por la pantalla se usa la que calculó el backend en /auth/me (America/Bogota), nunca la hora del navegador.
+  const sesion = semestre?.semana_actual ?? null;
+  const sesionEnCurso = sesion?.estado === "en_curso" && sesion.numero != null;
+  const numero = enCurso ? semana!.numero! : sesionEnCurso ? sesion!.numero : null;
+  const total = enCurso ? semana!.total_semanas ?? semestre?.numero_semanas : sesion?.total_semanas ?? semestre?.numero_semanas;
   const codigo = semana?.semestre ?? semestre?.codigo ?? null;
   const inicio = semana?.fecha_inicio_semestre ?? semestre?.fecha_inicio;
   const fin = semana?.fecha_fin_semestre ?? semestre?.fecha_fin;

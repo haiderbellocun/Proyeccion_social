@@ -117,8 +117,13 @@ test("1–3. Tarjetas y tabla coinciden con PostgreSQL: pendientes, aprobados, o
   // Valores conocidos del fixture (d1: 1 aprobado, 1 enviado, 1 observado vencido; d2: 1 enviado, borrador y sin iniciar vencidos)
   assert.equal(fila(r, ctx.u.d1.id).semestre.vencidos, 1);
   assert.equal(fila(r, ctx.u.d2.id).semestre.vencidos, 2);
-  assert.equal(fila(r, ctx.u.d1.id).semestre.semaforo, "amarillo", "d1 reportó 2 de 3 exigibles (66,7 %): semáforo oficial amarillo");
-  assert.equal(fila(r, ctx.u.d2.id).semestre.semaforo, "rojo", "d2 reportó 1 de 3 exigibles (33,3 %): semáforo oficial rojo");
+  // Fase 2 (cambio intencional, PLAN §7.1): el semáforo usa el cumplimiento de APROBACIONES definitivas sobre lo exigible, no lo reportado.
+  // d1 reportó 2 de 3 exigibles (66,7 %, antes «amarillo») pero solo 1 está aprobado (33,3 %): rojo. d2 no tiene aprobados: rojo.
+  const d1 = fila(r, ctx.u.d1.id).semestre;
+  assert.equal(d1.cumplimiento_exigible, 33.3);
+  assert.equal(d1.indicadores.cumplimiento_pct, 33.3);
+  assert.equal(d1.semaforo, "rojo", "d1 aprobó 1 de 3 exigibles (33,3 %): rojo");
+  assert.equal(fila(r, ctx.u.d2.id).semestre.semaforo, "rojo", "d2 aprobó 0 de 3 exigibles: rojo");
 });
 
 test("4–5. Docente sin grupo y grupo sin entregables: no se inventan cifras", { skip }, async () => {
