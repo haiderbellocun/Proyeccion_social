@@ -167,6 +167,140 @@ export function semanaActual(calendario, hoy = hoyBogota()) {
   return { ...base, numero: n, estado: "en_curso", fecha_inicio_semana: inicio, fecha_fin_semana: sumarDias(inicio, 6) };
 }
 
+// ───────────────────────── Fase 5 · Calendario académico dinámico ─────────────────────────
+//
+// ÚNICA fuente de meses y semanas: las fechas reales del semestre (tabla `semestres`). No hay listas fijas de meses (feb–may, ago–nov):
+// los meses son los que toca el intervalo [fecha_inicio, fecha_fin], en orden cronológico (también si cruza de año).
+//   · Semana n = [inicio + 7(n−1), inicio + 7n − 1], recortada a fecha_fin (semana parcial). Es la misma convención de semanaActual,
+//     evolucionAcumulada y del cálculo de fechas de las plantillas (inicio del semestre + desfase en días).
+//   · Mes = mes civil; el primero y el último pueden ser parciales (el semestre empieza o termina a mitad de mes).
+//   · Estado de cada periodo respecto de la fecha de corte (hoy en America/Bogota): transcurrido | actual | futuro.
+// Un entregable se ubica por su FECHA EFECTIVA (fecha límite con la excepción individual aplicada; si no tiene, su fecha de inicio).
+// Si esa fecha cae fuera del semestre (excepción autorizada fuera del periodo) NO se oculta: se marca `ubicacion` y se informa aparte.
+
+const pad2 = (n) => String(n).padStart(2, "0");
+/** Clave de mes (YYYY-MM) de una fecha YYYY-MM-DD. */
+export const claveMesDe = (iso) => (ISO_RE.test(iso || "") ? iso.slice(0, 7) : null);
+function finDeMes(clave) {
+  const [y, m] = clave.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
+function mesSiguiente(clave) {
+  let [y, m] = clave.split("-").map(Number);
+  m += 1;
+  if (m > 12) { m = 1; y += 1; }
+  return `${y}-${pad2(m)}`;
+}
+const estadoTramo = (desde, hasta, hoy) => (!hoy ? null : hasta < hoy ? "transcurrido" : desde > hoy ? "futuro" : "actual");
+export const UBICACIONES_PERIODO = ["en_periodo", "antes_del_periodo", "despues_del_periodo", "sin_fecha"];
+
+/** Semanas académicas del calendario normalizado (normalizarCalendario). */
+export function semanasDelCalendario(calendario, hoy = hoyBogota()) {
+  if (!calendario) return [];
+  const out = [];
+  for (let n = 1; n <= calendario.num_semanas; n += 1) {
+    const desde = sumarDias(calendario.fecha_inicio, (n - 1) * 7);
+    const finCompleta = sumarDias(desde, 6);
+    const fueraDeFechas = desde > calendario.fecha_fin;
+    const hasta = !fueraDeFechas && finCompleta > calendario.fecha_fin ? calendario.fecha_fin : finCompleta;
+    const meses = [];
+    for (let k = claveMesDe(desde); k && k <= claveMesDe(hasta); k = mesSiguiente(k)) meses.push(k);
+    out.push({
+      numero: n,
+      desde,
+      hasta,
+      dias: diferenciaDias(desde, hasta) + 1,
+      parcial: hasta !== finCompleta,
+      fuera_de_fechas: fueraDeFechas,
+      mes: claveMesDe(desde),
+      meses,
+      estado: estadoTramo(desde, hasta, hoy),
+    });
+  }
+  return out;
+}
+
+/** Ubica una fecha YYYY-MM-DD en el calendario: { mes_academico, semana_academica, ubicacion }. */
+export function ubicarFecha(iso, calendario) {
+  if (!ISO_RE.test(iso || "")) return { mes_academico: null, semana_academica: null, ubicacion: "sin_fecha" };
+  if (!calendario) return { mes_academico: claveMesDe(iso), semana_academica: null, ubicacion: "en_periodo" };
+  if (iso < calendario.fecha_inicio) return { mes_academico: claveMesDe(iso), semana_academica: null, ubicacion: "antes_del_periodo" };
+  if (iso > calendario.fecha_fin) return { mes_academico: claveMesDe(iso), semana_academica: null, ubicacion: "despues_del_periodo" };
+  const n = Math.floor(diferenciaDias(calendario.fecha_inicio, iso) / 7) + 1;
+  return { mes_academico: claveMesDe(iso), semana_academica: n <= calendario.num_semanas ? n : null, ubicacion: "en_periodo" };
+}
+
+/** Fecha efectiva de referencia de un ítem de matriz: fecha límite (con excepción) o, sin ella, la de inicio. */
+export const fechaReferenciaItem = (item) => item?.fecha_fin_calculada || item?.fecha_inicio_calculada || null;
+
+/**
+ * Anota cada ítem con su ubicación en el calendario (aditivo; no cambia `mes` ni `semana_numero` de la plantilla, que la API
+ * institucional sigue publicando tal cual): mes_academico (YYYY-MM), mes_calendario (nombre), semana_academica y ubicacion_periodo.
+ */
+export function anotarCalendario(items, calendario) {
+  for (const it of items || []) {
+    const u = ubicarFecha(fechaReferenciaItem(it), calendario);
+    it.mes_academico = u.mes_academico;
+    it.mes_calendario = u.mes_academico ? NOMBRES_MES[Number(u.mes_academico.slice(5, 7)) - 1] : null;
+    it.semana_academica = u.semana_academica;
+    it.ubicacion_periodo = u.ubicacion;
+  }
+  return items;
+}
+
+/**
+ * Contrato interno del calendario académico (Fase 5). `calendario` = normalizarCalendario(fila de semestres).
+ * Sin calendario devuelve estado «sin_calendario» y listas vacías: nunca se inventan fechas.
+ */
+export function construirCalendario(calendario, { hoy = hoyBogota(), activo = null } = {}) {
+  const sa = semanaActual(calendario ?? null, hoy);
+  const corte = contextoCorte(calendario ?? null, hoy);
+  if (!calendario) {
+    return {
+      semestre_id: null, codigo: null, fecha_inicio: null, fecha_fin: null, fecha_corte: hoy, zona_horaria: ZONA_HORARIA,
+      estado: "sin_calendario", activo, num_semanas: null, semana_actual: null, mes_actual: null, meses: [], semanas: [],
+    };
+  }
+  const semanas = semanasDelCalendario(calendario, hoy);
+  const meses = [];
+  let orden = 1;
+  for (let k = claveMesDe(calendario.fecha_inicio); k <= claveMesDe(calendario.fecha_fin); k = mesSiguiente(k)) {
+    const inicioMes = `${k}-01`;
+    const finMes = finDeMes(k);
+    const desde = inicioMes < calendario.fecha_inicio ? calendario.fecha_inicio : inicioMes;
+    const hasta = finMes > calendario.fecha_fin ? calendario.fecha_fin : finMes;
+    meses.push({
+      clave: k,
+      anio: Number(k.slice(0, 4)),
+      mes: Number(k.slice(5, 7)),
+      nombre: NOMBRES_MES[Number(k.slice(5, 7)) - 1],
+      orden: orden++,
+      desde,
+      hasta,
+      dias: diferenciaDias(desde, hasta) + 1,
+      parcial: desde !== inicioMes || hasta !== finMes,
+      semanas: semanas.filter((s) => !s.fuera_de_fechas && s.meses.includes(k)).map((s) => s.numero),
+      estado: estadoTramo(desde, hasta, hoy),
+    });
+  }
+  const enRango = hoy >= calendario.fecha_inicio && hoy <= calendario.fecha_fin;
+  return {
+    semestre_id: calendario.semestre,
+    codigo: calendario.semestre,
+    fecha_inicio: calendario.fecha_inicio,
+    fecha_fin: calendario.fecha_fin,
+    fecha_corte: corte.fecha_corte,
+    zona_horaria: ZONA_HORARIA,
+    estado: sa.estado,
+    activo,
+    num_semanas: calendario.num_semanas,
+    semana_actual: corte.semana_academica,
+    mes_actual: enRango ? claveMesDe(hoy) : null,
+    meses,
+    semanas,
+  };
+}
+
 // ───────────────────────── Categorías / iniciativas ─────────────────────────
 
 export function categoriaSlug(categoria, fase) {
@@ -359,7 +493,52 @@ export function etiquetaMes(mes) {
   return MESES_ORDEN.includes(k) ? k.charAt(0).toUpperCase() + k.slice(1) : String(mes || "").trim();
 }
 
-function metricasPorMes(items, hoy) {
+/** Fila de métricas de un mes (alias históricos incluidos). */
+function filaMes(mes, sub, hoy, extra = {}) {
+  const m = calcularMetricas(sub, hoy);
+  // Fase 5: un mes del calendario SIN entregables no tiene denominador: porcentajes null (nunca un 0 % engañoso). Mismas fórmulas.
+  if (m.total === 0) for (const k of ["pct_reportado", "pct_aprobado", "pct_esperado"]) m[k] = null;
+  return {
+    mes,
+    ...extra,
+    total: m.total,
+    completados: m.reportados, // alias histórico
+    reportados: m.reportados,
+    aprobados: m.aprobados,
+    observados: m.observados,
+    vencidos: m.vencidos,
+    exigibles_a_fecha: m.exigibles,
+    porcentaje_mensual: m.pct_reportado, // alias histórico
+    porcentaje_esperado: m.pct_esperado,
+    pct_reportado: m.pct_reportado,
+    pct_aprobado: m.pct_aprobado,
+    pct_esperado: m.pct_esperado,
+  };
+}
+
+/**
+ * Fase 5 · Métricas por mes del CALENDARIO del semestre: todos sus meses (también los que no tienen entregables, con total 0), en orden
+ * cronológico y con su estado (transcurrido/actual/futuro). Cada ítem cuenta en el mes de su fecha efectiva. Los ítems con fecha fuera del
+ * semestre (excepciones) o sin fecha no se pierden: van en filas aparte (`clave` fuera_del_periodo / sin_fecha). Las fórmulas son las de
+ * calcularMetricas (sin cambios). Sin calendario se conserva la agrupación anterior por la etiqueta `mes` de la plantilla.
+ */
+function metricasPorMes(items, hoy, calendario = null) {
+  if (!calendario) return metricasPorMesEtiqueta(items, hoy);
+  const cal = construirCalendario(calendario, { hoy });
+  const conUbicacion = items.map((it) => (it.ubicacion_periodo ? it : anotarCalendario([{ ...it }], calendario)[0]));
+  const filas = cal.meses.map((mm) =>
+    filaMes(mm.nombre, conUbicacion.filter((it) => it.ubicacion_periodo === "en_periodo" && it.mes_academico === mm.clave), hoy, {
+      clave: mm.clave, anio: mm.anio, desde: mm.desde, hasta: mm.hasta, parcial: mm.parcial, estado: mm.estado, futuro: mm.estado === "futuro",
+    })
+  );
+  const fuera = conUbicacion.filter((it) => it.ubicacion_periodo === "antes_del_periodo" || it.ubicacion_periodo === "despues_del_periodo");
+  if (fuera.length) filas.push(filaMes("Fuera del periodo", fuera, hoy, { clave: "fuera_del_periodo", estado: null, futuro: false }));
+  const sinFecha = conUbicacion.filter((it) => it.ubicacion_periodo === "sin_fecha");
+  if (sinFecha.length) filas.push(filaMes("Sin fecha programada", sinFecha, hoy, { clave: "sin_fecha", estado: null, futuro: false }));
+  return filas;
+}
+
+function metricasPorMesEtiqueta(items, hoy) {
   const grupos = new Map();
   for (const it of items) {
     const label = etiquetaMes(it.mes);
@@ -418,7 +597,8 @@ function metricasPorSemana(items, hoy, calendario) {
     }
     return {
       semana_numero: w,
-      mes: etiquetaMes(sub[0]?.mes) || null,
+      // Fase 5: con calendario, el mes de la semana es el de su primer día (no la etiqueta de la plantilla).
+      mes: calendario ? (mesDeFecha(sumarDias(calendario.fecha_inicio, (w - 1) * 7)) || null) : etiquetaMes(sub[0]?.mes) || null,
       total: m.total,
       completados: m.reportados, // alias histórico
       reportados: m.reportados,
@@ -577,9 +757,11 @@ export function buildMatrixStats(items, { hoy = hoyBogota(), calendario = null }
   const m = calcularMetricas(rows, hoy, contextoCorte(calendario, hoy));
   return {
     resumen: resumenParaApi(m),
-    por_mes: metricasPorMes(rows, hoy),
+    por_mes: metricasPorMes(rows, hoy, calendario),
     por_semana: metricasPorSemana(rows, hoy, calendario),
     semana_actual: semanaActual(calendario, hoy),
+    // Fase 5: calendario canónico (meses y semanas reales del semestre) para que todas las pantallas usen la misma fuente.
+    calendario: construirCalendario(calendario, { hoy }),
     hoy,
   };
 }
@@ -928,7 +1110,7 @@ export async function resolveInitiativeForTemplate(docenteId, templateRow, db = 
 const SQL_MATRIZ = `
   SELECT
     u.id AS docente_id, u.nombre AS docente_nombre, u.apellido AS docente_apellido,
-    u.programa_id, pr.nombre AS programa, u.regional, u.grupo_matriz_id AS grupo_id,
+    u.programa_id, pr.nombre AS programa, u.regional, ga.grupo_id AS grupo_id,
     gm.nombre AS grupo_nombre, COALESCE(u.tipo_docente, 'ANTIGUO') AS tipo_docente,
     gm.semestre AS semestre_codigo,
     sem.fecha_inicio AS semestre_fecha_inicio, sem.fecha_fin AS semestre_fecha_fin,
@@ -955,9 +1137,18 @@ const SQL_MATRIZ = `
     pe.transversal AS report_transversal
   FROM usuarios u
   LEFT JOIN programas pr ON pr.id = u.programa_id
-  LEFT JOIN grupos_matriz gm ON gm.id = u.grupo_matriz_id
+  -- Fase 5: grupo del docente EN EL SEMESTRE CONSULTADO. Sin semestre ($2 NULL), el grupo vigente (comportamiento anterior). Con semestre,
+  -- el vigente si es de ese semestre; si no, la asignación registrada en el historial (docente_grupo_matriz, fase28) para ese semestre.
+  LEFT JOIN LATERAL (
+    SELECT CASE
+      WHEN $2::text IS NULL THEN u.grupo_matriz_id
+      WHEN EXISTS (SELECT 1 FROM grupos_matriz gc WHERE gc.id = u.grupo_matriz_id AND gc.semestre = $2) THEN u.grupo_matriz_id
+      ELSE /*HISTORIAL_GRUPOS*/NULL::int
+    END AS grupo_id
+  ) ga ON true
+  LEFT JOIN grupos_matriz gm ON gm.id = ga.grupo_id
   LEFT JOIN semestres sem ON sem.codigo = gm.semestre
-  LEFT JOIN plantilla_entregables tpl ON tpl.grupo_id = u.grupo_matriz_id
+  LEFT JOIN plantilla_entregables tpl ON tpl.grupo_id = ga.grupo_id
   LEFT JOIN docente_entregable_excepciones dex ON dex.docente_id = u.id AND dex.plantilla_id = tpl.id
   LEFT JOIN proyectos p_override ON p_override.id = dex.proyecto_id
   LEFT JOIN LATERAL (
@@ -981,17 +1172,42 @@ const SQL_MATRIZ = `
   WHERE u.rol = 'docente'
     AND ($1::int IS NULL OR u.id = $1)
     AND ($2::text IS NULL OR gm.semestre = $2)
-    AND ($3::int IS NULL OR u.grupo_matriz_id = $3)
+    AND ($3::int IS NULL OR ga.grupo_id = $3)
     AND ($4::int[] IS NULL OR u.id = ANY($4::int[]))
 `;
 
 /** Fase 4B · Misma consulta + metadatos de revisión preliminar (solo con el flujo activo, que exige fase31). */
-const SQL_MATRIZ_REVISION = (() => {
+function conRevisionPreliminar(sql) {
   const a = "pe.transversal AS report_transversal";
   const b = "e.descripcion_reporte, e.horas, e.transversal,";
-  if (SQL_MATRIZ.split(a).length !== 2 || SQL_MATRIZ.split(b).length !== 2) throw new Error("SQL_MATRIZ cambió: revisar SQL_MATRIZ_REVISION");
-  return SQL_MATRIZ.replace(a, `${a}, pe.preaprobado_envio, pe.preaprobado_en`).replace(b, `${b} e.preaprobado_envio, e.preaprobado_en,`);
-})();
+  if (sql.split(a).length !== 2 || sql.split(b).length !== 2) throw new Error("SQL_MATRIZ cambió: revisar SQL_MATRIZ_REVISION");
+  return sql.replace(a, `${a}, pe.preaprobado_envio, pe.preaprobado_en`).replace(b, `${b} e.preaprobado_envio, e.preaprobado_en,`);
+}
+/** Fase 5 · Variante con el historial de grupos (fase28). Sin la tabla, una consulta histórica solo ve el grupo vigente (como antes). */
+function conHistorialGrupos(sql) {
+  const marca = "/*HISTORIAL_GRUPOS*/NULL::int";
+  if (sql.split(marca).length !== 2) throw new Error("SQL_MATRIZ cambió: revisar conHistorialGrupos");
+  return sql.replace(
+    marca,
+    `(SELECT d.grupo_id FROM docente_grupo_matriz d JOIN grupos_matriz gh ON gh.id = d.grupo_id
+              WHERE d.docente_id = u.id AND gh.semestre = $2
+              ORDER BY d.vigente DESC, d.hasta DESC NULLS LAST, d.id DESC LIMIT 1)`
+  );
+}
+const SQL_MATRIZ_REVISION = conRevisionPreliminar(SQL_MATRIZ);
+const SQL_MATRIZ_HIST = conHistorialGrupos(SQL_MATRIZ);
+const SQL_MATRIZ_REVISION_HIST = conHistorialGrupos(SQL_MATRIZ_REVISION);
+
+let historialGruposOk = false;
+let historialGruposRevisado = 0;
+/** ¿Existe docente_grupo_matriz (fase28)? El resultado positivo queda en caché; el negativo se revisa cada 30 s. */
+export async function historialGruposDisponible(db) {
+  if (historialGruposOk || Date.now() - historialGruposRevisado < 30_000) return historialGruposOk;
+  const r = await db.query(`SELECT to_regclass('docente_grupo_matriz') IS NOT NULL AS ok`);
+  historialGruposOk = r.rows[0]?.ok === true;
+  historialGruposRevisado = Date.now();
+  return historialGruposOk;
+}
 
 /** Ítems de matriz ya clasificados. */
 export function mapMatrixRows(rows, initiatives, mapCategorySlug = categoriaSlug, { hoy = hoyBogota() } = {}) {
@@ -1123,7 +1339,10 @@ export async function loadMatrixForDocentes(db, { docenteId = null, semestre = n
     ids = [...new Set([...docenteIds].map(Number).filter((n) => Number.isInteger(n) && n > 0))];
     if (ids.length === 0) return [];
   }
-  const { rows } = await db.query(conRevision ? SQL_MATRIZ_REVISION : SQL_MATRIZ, [docenteId, semestre, grupoId, ids]);
+  // Fase 5: solo una consulta POR SEMESTRE usa el historial de grupos; sin semestre la consulta es la de siempre.
+  const hist = semestre != null && (await historialGruposDisponible(db));
+  const sql = conRevision ? (hist ? SQL_MATRIZ_REVISION_HIST : SQL_MATRIZ_REVISION) : hist ? SQL_MATRIZ_HIST : SQL_MATRIZ;
+  const { rows } = await db.query(sql, [docenteId, semestre, grupoId, ids]);
   const porDocente = new Map();
   for (const r of rows) {
     let entry = porDocente.get(r.docente_id);
@@ -1154,7 +1373,7 @@ export async function loadMatrixForDocentes(db, { docenteId = null, semestre = n
   const initiatives = await loadAssignedInitiativesMap([...porDocente.keys()], db);
   return [...porDocente.values()].map(({ rows: docRows, ...rest }) => ({
     ...rest,
-    items: mapMatrixRows(docRows, initiatives.get(Number(rest.docente.id)) ?? [], categoriaSlug, { hoy }),
+    items: anotarCalendario(mapMatrixRows(docRows, initiatives.get(Number(rest.docente.id)) ?? [], categoriaSlug, { hoy }), rest.calendario),
   }));
 }
 
@@ -1162,8 +1381,9 @@ export async function loadMatrixForDocentes(db, { docenteId = null, semestre = n
  * Fase 2 · Métricas canónicas de un LOTE de docentes (p. ej. una página de /admin/docentes): una sola carga de matriz para todo el lote
  * (sin N+1). Devuelve Map id → { metricas, calendario }. Docentes sin grupo: métricas de 0 entregables (aplicabilidad sin_entregables).
  */
-export async function metricasDeDocentes(db, docenteIds, { hoy = hoyBogota() } = {}) {
-  const entradas = await loadMatrixForDocentes(db, { docenteIds, hoy });
+export async function metricasDeDocentes(db, docenteIds, { hoy = hoyBogota(), semestre = null } = {}) {
+  // Fase 5: con `semestre`, la matriz de ESE semestre (perfiles con alcance: el activo); sin él, el grupo vigente (como antes).
+  const entradas = await loadMatrixForDocentes(db, { docenteIds, hoy, semestre });
   return new Map(entradas.map((e) => [e.docente.id, { metricas: calcularMetricas(e.items, hoy, contextoCorte(e.calendario, hoy)), calendario: e.calendario }]));
 }
 

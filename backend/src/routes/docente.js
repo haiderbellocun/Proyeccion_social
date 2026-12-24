@@ -16,8 +16,10 @@ import {
   sqlAprobado,
   sqlReportado,
   toDateOnlyISO,
+  ErrorNegocio,
+  historialGruposDisponible,
 } from "../services/matrizService.js";
-import { cteEntregablesDelSemestre } from "../services/semestreAlcance.js";
+import { cteEntregablesDelSemestre, leerSemestreParam, resolverSemestre } from "../services/semestreAlcance.js";
 import { aplicarAccionDocente, registrarDesdeMatriz } from "../services/entregableWorkflowService.js";
 import { armarCentroEvidencias, evidenciasDeEntregables, historialDeEntregable, iniciativasDeEntregables } from "../services/evidenciaService.js";
 import { markNotificationsAsRead } from "../services/notificationService.js";
@@ -183,7 +185,15 @@ router.get("/:id/dashboard-stats", async (req, res) => {
     const m = matrixStats.resumen;
 
     const byMonth = matrixStats.por_mes.map((row) => {
-      const monthItems = items.filter((item) => item.mes === row.mes);
+      // Fase 5: el mes es el del CALENDARIO (clave YYYY-MM de la fecha efectiva); sin calendario, la etiqueta de la plantilla.
+      const fuera = (item) => item.ubicacion_periodo === "antes_del_periodo" || item.ubicacion_periodo === "despues_del_periodo";
+      const monthItems = !row.clave
+        ? items.filter((item) => item.mes === row.mes)
+        : row.clave === "fuera_del_periodo"
+          ? items.filter(fuera)
+          : row.clave === "sin_fecha"
+            ? items.filter((item) => item.ubicacion_periodo === "sin_fecha")
+            : items.filter((item) => item.ubicacion_periodo === "en_periodo" && item.mes_academico === row.clave);
       // Fechas YYYY-MM-DD comparadas como texto con el «hoy» institucional (Bogotá).
       const active = monthItems.some(
         (item) =>
@@ -194,6 +204,9 @@ router.get("/:id/dashboard-stats", async (req, res) => {
       );
       return {
         month: row.mes,
+        clave: row.clave ?? null,
+        estado: row.estado ?? null,
+        futuro: row.futuro === true,
         total: row.total,
         done: row.reportados,
         aprobados: row.aprobados,
@@ -210,6 +223,7 @@ router.get("/:id/dashboard-stats", async (req, res) => {
       pct: row.acumulado_reportado_pct,
       pct_aprobado: row.acumulado_aprobado_pct,
       expectedPct: row.acumulado_esperado_pct,
+      futuro: row.futuro === true,
     }));
 
     const porFecha = (a, b) =>
@@ -279,6 +293,8 @@ router.get("/:id/dashboard-stats", async (req, res) => {
       },
       byMonth,
       byWeek,
+      // Fase 5: calendario canónico del semestre (mismos meses y semanas que la matriz).
+      calendario: matrixStats.calendario,
       upcoming: proximos.slice(0, 8).map(resumenItem),
       proximo_entregable: proximos[0] ? resumenItem(proximos[0]) : null,
       pendientes: pendientes.slice(0, 20).map(resumenItem),
@@ -759,6 +775,49 @@ function describirPeriodo(activo, grupoSemestre, hoy) {
   };
 }
 
+/** Fase 5 · Semestres en los que el docente tuvo matriz (grupo vigente + historial de fase28, si existe), del más reciente al más antiguo. */
+async function semestresDelDocente(docenteId, db = pool) {
+  const hist = await historialGruposDisponible(db);
+  const r = await db.query(
+    `SELECT s.codigo, s.activo FROM semestres s
+      WHERE s.codigo IN (
+        SELECT g.semestre FROM usuarios u JOIN grupos_matriz g ON g.id = u.grupo_matriz_id WHERE u.id = $1
+        ${hist ? "UNION SELECT g.semestre FROM docente_grupo_matriz d JOIN grupos_matriz g ON g.id = d.grupo_id WHERE d.docente_id = $1" : ""})
+      ORDER BY s.fecha_inicio DESC`,
+    [docenteId]
+  );
+  return r.rows.map((f) => ({ codigo: f.codigo, activo: f.activo === true }));
+}
+
+/**
+ * Fase 5 · Consulta histórica del PROPIO docente (`?semestre=`): solo lectura y solo semestres en los que tuvo matriz. El semestre activo
+ * (o sin parámetro) sigue el camino de siempre. Un semestre sin matriz del docente responde 404 (no revela datos de otros).
+ */
+async function loadDocenteMatrixSemestre(docenteId, codigo, db = pool) {
+  const activo = await semestreActivoDocente(db);
+  if (!codigo || codigo === activo?.codigo) return loadDocenteMatrix(docenteId, db);
+  const sem = await resolverSemestre(db, codigo);
+  const disponibles = await semestresDelDocente(docenteId, db);
+  if (!disponibles.some((d) => d.codigo === sem.codigo)) throw new ErrorNegocio(404, "SEMESTRE_SIN_MATRIZ", `No tienes una matriz en el semestre ${sem.codigo}.`);
+  const hoy = hoyBogota();
+  const [entry] = await loadMatrixForDocentes(db, { docenteId, semestre: sem.codigo, hoy });
+  const sa = semanaActual(sem.calendario, hoy);
+  const periodo = {
+    semestre: sem.codigo,
+    fecha_inicio: sem.calendario?.fecha_inicio ?? null,
+    fecha_fin: sem.calendario?.fecha_fin ?? null,
+    num_semanas: sem.calendario?.num_semanas ?? null,
+    estado_periodo: sa.estado === "finalizado" ? "cerrado" : sa.estado === "sin_iniciar" ? "futuro" : sa.estado === "en_curso" ? "en_curso" : "sin_calendario",
+    semana_actual: sa.estado === "en_curso" ? sa.numero : null,
+    zona_horaria: "America/Bogota",
+    coincide: true,
+    historico: true,
+    solo_lectura: true,
+    motivo: null,
+  };
+  return { ...(entry ?? { docente: { id: docenteId }, items: [] }), calendario: sem.calendario, hoy, periodo };
+}
+
 // Matriz del docente en el semestre ACTIVO: calendario real (tabla semestres) y «hoy» en America/Bogota.
 async function loadDocenteMatrix(docenteId, db = pool) {
   const hoy = hoyBogota();
@@ -777,7 +836,7 @@ router.get("/:docenteId/matriz-stats", async (req, res) => {
   }
 
   try {
-    const vista = await loadDocenteMatrix(docenteId);
+    const vista = await loadDocenteMatrixSemestre(docenteId, leerSemestreParam(req.query));
     if (!vista) return res.status(404).json({ error: "docente no encontrado" });
     res.json({ ...buildMatrixStats(vista.items, { hoy: vista.hoy, calendario: vista.calendario }), periodo: vista.periodo });
   } catch (error) {
@@ -793,15 +852,18 @@ router.get("/:docenteId/matriz", async (req, res) => {
   }
 
   try {
-    const vista = await loadDocenteMatrix(docenteId);
+    const vista = await loadDocenteMatrixSemestre(docenteId, leerSemestreParam(req.query));
     if (!vista) return res.status(404).json({ error: "docente no encontrado" });
     const stats = buildMatrixStats(vista.items, { hoy: vista.hoy, calendario: vista.calendario });
     res.json({
       items: vista.items.map(itemParaApi),
       resumen: stats.resumen,
       semana_actual: stats.semana_actual,
+      calendario: stats.calendario,
       hoy: vista.hoy,
       periodo: vista.periodo,
+      // Fase 5: semestres que el docente puede consultar (el activo y los anteriores en los que tuvo matriz).
+      semestres_disponibles: await semestresDelDocente(docenteId),
     });
   } catch (error) {
     responderError(res, error, "Error en GET /docente/:docenteId/matriz");

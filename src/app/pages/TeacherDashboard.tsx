@@ -17,7 +17,8 @@ import { EstadoIcon } from "../components/b2/ui";
 import { ETIQUETAS_INDICADOR, formatoCumplimiento, formatoPct } from "../lib/indicadores";
 
 type DashboardStats = { total: number; completed: number; pct: number; expectedPct: number; compliancePct: number | null; due: number; gap: number; aprobados?: number; approvedPct?: number };
-type StatsByMonth = { month: string; total: number; done: number; aprobados?: number; pct: number; pct_aprobado?: number; expectedPct: number; active: boolean };
+// Fase 5: los meses son los del calendario del semestre (clave YYYY-MM, estado transcurrido/actual/futuro), también los que no tienen entregables.
+type StatsByMonth = { month: string; clave?: string | null; estado?: "transcurrido" | "actual" | "futuro" | null; futuro?: boolean; total: number; done: number; aprobados?: number; pct: number | null; pct_aprobado?: number | null; expectedPct: number | null; active: boolean };
 /** Fase 2: en semanas futuras `pct` y `pct_aprobado` son null (no se conocen); la gráfica deja el hueco en lugar de dibujar 0 %. */
 type StatsByWeek = { semana: number; total: number; done: number; pct: number | null; pct_aprobado?: number | null; expectedPct: number | null };
 type UpcomingItem = { id: number; entregable_id?: number | null; iniciativa: string; entregable: string; fechaInicio: string | null; fechaFin: string | null; semana: number; estado?: EstadoEntregable; vencido?: boolean; comentario_revision?: string | null; preaprobado?: boolean };
@@ -252,12 +253,12 @@ export default function TeacherDashboard() {
                 {loading && !stats ? <Esqueleto filas={4} /> : byMonth.length === 0 ? <p className="b2-vacio">Tu matriz aún no tiene entregables con fecha.</p> : (
                   <ul className="b2-docs">
                     {byMonth.map((m) => (
-                      <li key={m.month} className="b2-doc">
+                      <li key={m.clave ?? m.month} className="b2-doc" data-futuro={m.futuro || undefined}>
                         <span className="b2-doc-n">
-                          <span className="b2-tt" style={{ textTransform: "capitalize" }}>{m.month}{m.active && m.total > 0 ? " · en curso" : ""}</span>
-                          <span className="b2-sub">{m.done}/{m.total} reportados · {m.aprobados ?? 0} aprobados · esperado {Math.round(m.expectedPct)}%</span>
+                          <span className="b2-tt" style={{ textTransform: "capitalize" }}>{m.month}{(m.estado === "actual" || (m.estado == null && m.active)) && m.total > 0 ? " · en curso" : m.futuro ? " · próximo" : ""}</span>
+                          <span className="b2-sub">{m.total === 0 ? "Sin entregables programados" : m.futuro ? `${m.total} programados · aún no exigibles` : `${m.done}/${m.total} reportados · ${m.aprobados ?? 0} aprobados · esperado ${Math.round(m.expectedPct ?? 0)}%`}</span>
                         </span>
-                        <Bullet rep={m.pct} apr={m.pct_aprobado ?? null} esp={m.expectedPct} nombre={m.month} />
+                        {m.total > 0 ? <Bullet rep={m.pct ?? 0} apr={m.pct_aprobado ?? null} esp={m.expectedPct ?? 0} nombre={m.month} /> : <span className="b2-muted">—</span>}
                         <span />
                       </li>
                     ))}

@@ -3,7 +3,7 @@
 // siguen usando exactamente los mismos endpoints y reglas; aquí solo cambia cómo se presentan.
 import { puede } from "../config/auth";
 import { puedeHacer } from "../config/permisosUi";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ArrowLeft, Pencil, RotateCcw } from "lucide-react";
 import { type EstadoEntregable, type IndicadoresSeguimiento, type SemanaActual } from "../data/matrizConstants";
@@ -16,6 +16,7 @@ import { useCurrentUser } from "../hooks/useCurrentUser";
 import { API_BASE, apiFetch as fetch } from "../config/api";
 import { notify } from "../lib/notify";
 import { toDateOnly } from "../lib/date";
+import { etiquetaSemestre, leerSemestres, type SemestreDetalle } from "../lib/semestreConsulta";
 
 
 export interface EntregableMatrizAdmin {
@@ -153,6 +154,24 @@ export default function AdminMatrizDocente() {
 
   // R3: consultar la matriz de un docente (de su alcance) es docentes.consultar; las excepciones y cambios siguen siendo del administrador.
   const isAdmin = puede(currentUser, "docentes.consultar");
+  // Fase 5: administración y coordinación (seguimiento.historico) consultan la matriz de un semestre anterior; los demás perfiles ven
+  // siempre el semestre activo (el backend lo impone). "" = sin parámetro (grupo vigente del docente / semestre activo).
+  const historico = puede(currentUser, "seguimiento.historico");
+  const [semestre, setSemestre] = useState("");
+  const [opcionesSem, setOpcionesSem] = useState<{ codigos: string[]; detalle: Map<string, SemestreDetalle> }>({ codigos: [], detalle: new Map() });
+  const [periodoMatriz, setPeriodoMatriz] = useState<{ semestre: string | null; sin_matriz?: boolean; motivo?: string | null } | null>(null);
+  const solicitud = useRef(0);
+  const qsSem = semestre ? `?semestre=${encodeURIComponent(semestre)}` : "";
+
+  useEffect(() => {
+    if (!historico) return;
+    let vigente = true;
+    fetch(`${API_BASE}/admin/semestres`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (vigente && d) { const l = leerSemestres(d); setOpcionesSem({ codigos: l.codigos, detalle: l.detalle }); } })
+      .catch(() => undefined);
+    return () => { vigente = false; };
+  }, [historico]);
 
   useEffect(() => {
     if (!isAdmin || !docenteId || Number.isNaN(docenteId)) {
@@ -161,22 +180,32 @@ export default function AdminMatrizDocente() {
       return;
     }
 
+    // Fase 5: cada carga tiene un número; una respuesta tardía de otro docente o de otro semestre se descarta. Al cambiar de docente o de
+    // semestre se vacía la matriz anterior (no se muestran datos de otro periodo mientras carga).
+    const mia = ++solicitud.current;
+    const vigente = () => mia === solicitud.current;
     const load = async () => {
       try {
         setLoading(true);
         setLoadError(null);
+        setEntregables([]);
+        setMatrizStats(null);
+        setPeriodoMatriz(null);
         const [resPerfil, resMatriz, resStats, resIniciativas] = await Promise.all([
-          fetch(`${API_BASE}/admin/docentes/${docenteId}/perfil`),
-          fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz`),
-          fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz-stats`),
+          fetch(`${API_BASE}/admin/docentes/${docenteId}/perfil${qsSem}`),
+          fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz${qsSem}`),
+          fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz-stats${qsSem}`),
           fetch(`${API_BASE}/admin/docentes/${docenteId}/iniciativas`),
         ]);
+        if (!vigente()) return;
         if (!resMatriz.ok) {
           const d = await resMatriz.json().catch(() => ({}));
           throw new Error(typeof d.error === "string" ? d.error : "Error al cargar matriz");
         }
         const data = await resMatriz.json();
+        if (!vigente()) return;
         setEntregables(Array.isArray(data.items) ? data.items : []);
+        setPeriodoMatriz(data.periodo ?? null);
         if (resPerfil.ok) {
           const p = await resPerfil.json();
           setPerfil({
@@ -210,6 +239,7 @@ export default function AdminMatrizDocente() {
           setIniciativas([]);
         }
       } catch (e) {
+        if (!vigente()) return;
         console.error(e);
         notify.error("No se pudo cargar la matriz del docente. Intente de nuevo más tarde.");
         setLoadError("No se pudo cargar la matriz del docente.");
@@ -217,17 +247,17 @@ export default function AdminMatrizDocente() {
         setMatrizStats(null);
         setPerfil(null);
       } finally {
-        setLoading(false);
+        if (vigente()) setLoading(false);
       }
     };
 
     void load();
-  }, [isAdmin, docenteId, recarga]);
+  }, [isAdmin, docenteId, recarga, qsSem]);
 
   const refreshMatrix = async () => {
     const [matrixResponse, statsResponse] = await Promise.all([
-      fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz`),
-      fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz-stats`),
+      fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz${qsSem}`),
+      fetch(`${API_BASE}/admin/docentes/${docenteId}/matriz-stats${qsSem}`),
     ]);
     if (!matrixResponse.ok) {
       const error = await matrixResponse.json().catch(() => ({}));
@@ -440,9 +470,18 @@ export default function AdminMatrizDocente() {
         cargando={loading}
         error={loadError}
         onReintentar={() => setRecarga((n) => n + 1)}
-        textoVacio="Este docente no tiene entregables asignados en su matriz."
+        textoVacio={periodoMatriz?.sin_matriz && periodoMatriz.motivo ? periodoMatriz.motivo : "Este docente no tiene entregables asignados en su matriz."}
         acciones={
           <>
+            {historico && opcionesSem.codigos.length > 0 && (
+              <label className="b2-acc-fila" style={{ gap: 6 }}>
+                <span className="b2-label" style={{ margin: 0 }}>Semestre</span>
+                <select className="b2-sel" aria-label="Semestre consultado" value={semestre} onChange={(e) => setSemestre(e.target.value)} data-testid="matriz-semestre">
+                  <option value="">Grupo vigente{periodoMatriz?.semestre && !semestre ? ` (${periodoMatriz.semestre})` : ""}</option>
+                  {opcionesSem.codigos.map((c) => <option key={c} value={c}>{etiquetaSemestre(opcionesSem.detalle.get(c), c)}</option>)}
+                </select>
+              </label>
+            )}
             <button type="button" onClick={() => navigate(-1)} className="b2-btn"><ArrowLeft width={16} height={16} aria-hidden /> Volver</button>
             {perfil?.link_drive && <a href={perfil.link_drive} target="_blank" rel="noopener noreferrer" className="b2-btn">Carpeta de Drive</a>}
           </>

@@ -8,6 +8,7 @@ import {
   contextoCorte,
   fechaBogota,
   hoyBogota,
+  construirCalendario,
   itemParaApi,
   loadAssignedInitiatives,
   loadMatrixForDocentes,
@@ -25,6 +26,7 @@ import { aplicarRevisionAdmin, decidirRevisionConFlujo, reabrirEntregable } from
 import { esquemaPreaprobacion, exigirFlujoCoherente } from "../services/flujoPreaprobacion.js";
 import { consolidar, indicadoresDesdeConteos } from "../services/indicadores.js";
 import { consultarSeguimiento, consultarSeguimientoDocente } from "../services/seguimientoService.js";
+import { sqlIniciativaConActividad } from "../services/semestreAlcance.js";
 import {
   cambiarGrupoTx,
   listarIncidencias,
@@ -79,11 +81,39 @@ const monthLabelFromWeek = (semesterStart, week) => {
 };
 
 // Matriz de un docente (calendario real del semestre y «hoy» en America/Bogota).
-async function loadAdminMatrix(docenteId, db = pool) {
+/**
+ * Matriz de un docente para /admin. Fase 5 · aislamiento por semestre:
+ *   · perfiles con alcance (gestor, analista, pasante): SIEMPRE el semestre activo (antes se mostraba el grupo vigente del docente aunque
+ *     fuera de un semestre anterior);
+ *   · administración y coordinación: `?semestre=` (con el historial de grupos de fase28) o, sin parámetro, el grupo vigente (como antes).
+ * Un docente sin matriz en el semestre consultado devuelve ítems vacíos con el calendario de ese semestre (no 404).
+ */
+async function loadAdminMatrix(docenteId, req, db = pool) {
   const hoy = hoyBogota();
-  const [entry] = await loadMatrixForDocentes(db, { docenteId, hoy });
-  return entry ? { ...entry, hoy } : null;
+  let codigo = leerSemestreParam(req?.query);
+  if (!codigo && req?.alcance?.global === false) codigo = req.alcance.semestre ?? (await semestreActivo(db));
+  const sem = codigo ? await resolverSemestre(db, codigo) : null;
+  const [entry] = await loadMatrixForDocentes(db, { docenteId, semestre: sem?.codigo ?? null, hoy });
+  if (entry) return { ...entry, hoy, semestre_consultado: sem?.codigo ?? entry.docente?.semestre ?? null };
+  if (!sem) return null;
+  const existe = await db.query(`SELECT 1 FROM usuarios WHERE id = $1 AND rol = 'docente'`, [docenteId]);
+  if (existe.rowCount === 0) return null;
+  return { docente: { id: docenteId, semestre: null }, calendario: sem.calendario, items: [], hoy, semestre_consultado: sem.codigo, sin_matriz: true };
 }
+
+/** Bloque `periodo` de las vistas de matriz de /admin (Fase 5). */
+const periodoAdmin = (vista) => ({
+  semestre: vista.semestre_consultado ?? null,
+  sin_matriz: vista.sin_matriz === true,
+  motivo: vista.sin_matriz ? `El docente no tiene matriz asignada en el semestre ${vista.semestre_consultado}.` : null,
+});
+
+/**
+ * Fase 5: semestre fijo de los perfiles con alcance (sin histórico): el activo. Se usa para exigir ACTIVIDAD de una iniciativa al listarla y
+ * para medir la matriz del semestre activo (no la del grupo vigente si fuera de otro semestre).
+ * Administración y coordinación: null (todas las iniciativas, como antes).
+ */
+const semestreDelAlcance = (req) => (req.alcance?.global === false ? req.alcance.semestre ?? null : null);
 
 /** R3: ids de docentes del alcance del usuario (null = alcance global). Lo calcula la guardia de /admin (permisos.guardiaAdmin). */
 const idsAlcance = (req) => (req.alcance?.global === false ? [...req.alcance.docentes] : null);
@@ -600,7 +630,11 @@ router.get("/metricas", async (req, res) => {
         )
       : { rows: [] };
 
+    // Fase 5: clave YYYY-MM y estado del mes según el calendario del semestre (la interfaz ya no deduce el mes por su nombre).
+    const mesesCal = new Map(construirCalendario(semestre.calendario, { hoy }).meses.map((m) => [m.clave, m]));
     const por_mes = (porMesR.rows || []).map((r) => ({
+      clave: String(toDateOnlyISO(r.mes_inicio) || "").slice(0, 7) || null,
+      estado: mesesCal.get(String(toDateOnlyISO(r.mes_inicio) || "").slice(0, 7))?.estado ?? null,
       mes: monthLabelFromDate(r.mes_inicio),
       total: Number(r.total || 0),
       aprobados: Number(r.aprobados || 0),
@@ -1102,7 +1136,7 @@ router.get("/docentes", async (req, res) => {
     );
 
     // Fase 2: el avance sale del motor canónico (antes, una subconsulta SQL propia por docente). Una sola carga de matriz para la página.
-    const metricasPagina = await metricasDeDocentes(pool, result.rows.map((r) => Number(r.id)));
+    const metricasPagina = await metricasDeDocentes(pool, result.rows.map((r) => Number(r.id)), { semestre: semestreDelAlcance(req) });
     const docentes = result.rows.map((row) => {
       const m = metricasPagina.get(Number(row.id))?.metricas ?? null;
       return {
@@ -2831,8 +2865,9 @@ router.get("/proyectos", async (req, res) => {
       SELECT COUNT(*)::int AS total
       FROM proyectos p
       WHERE ($1::int[] IS NULL OR p.docente_responsable_id = ANY($1::int[]) OR EXISTS (SELECT 1 FROM proyecto_docentes pdx WHERE pdx.proyecto_id = p.id AND pdx.docente_id = ANY($1::int[])))
+        AND ($2::text IS NULL OR ${sqlIniciativaConActividad("p", "$2")})
       `,
-      [idsAlcance(req)]
+      [idsAlcance(req), semestreDelAlcance(req)]
     );
     const result = await pool.query(
       `
@@ -2857,11 +2892,12 @@ router.get("/proyectos", async (req, res) => {
       LEFT JOIN programas prog ON prog.id = p.programa_id
       LEFT JOIN escuelas esc ON esc.id = prog.escuela_id
       WHERE ($3::int[] IS NULL OR p.docente_responsable_id = ANY($3::int[]) OR EXISTS (SELECT 1 FROM proyecto_docentes pdx WHERE pdx.proyecto_id = p.id AND pdx.docente_id = ANY($3::int[])))
+        AND ($4::text IS NULL OR ${sqlIniciativaConActividad("p", "$4")})
       ORDER BY p.fecha_inicio DESC, p.id DESC
       LIMIT $1 OFFSET $2
       `
       ,
-      [limit, offset, idsAlcance(req)]
+      [limit, offset, idsAlcance(req), semestreDelAlcance(req)]
     );
 
     const proyectos = result.rows.map((row) => ({
@@ -4198,7 +4234,7 @@ router.get("/docentes/:docenteId/perfil", async (req, res) => {
     }
     const row = user.rows[0];
 
-    const vista = await loadAdminMatrix(docenteId);
+    const vista = await loadAdminMatrix(docenteId, req);
     const m = calcularMetricas(vista?.items ?? [], vista?.hoy, vista ? contextoCorte(vista.calendario, vista.hoy) : null);
 
     res.json({
@@ -4244,10 +4280,11 @@ router.get("/docentes/:docenteId/perfil", async (req, res) => {
         vencidos: m.vencidos,
         indicadores: m.indicadores,
       },
+      // Fase 5: semestre al que corresponden las estadísticas (el activo para perfiles con alcance).
+      periodo: vista ? periodoAdmin(vista) : null,
     });
   } catch (error) {
-    console.error("Error en GET /admin/docentes/:docenteId/perfil", error);
-    res.status(500).json({ error: "Error interno" });
+    responderError(res, error, "Error en GET /admin/docentes/:docenteId/perfil");
   }
 });
 
@@ -4258,9 +4295,9 @@ router.get("/docentes/:docenteId/matriz-stats", async (req, res) => {
   }
 
   try {
-    const vista = await loadAdminMatrix(docenteId);
+    const vista = await loadAdminMatrix(docenteId, req);
     if (!vista) return res.status(404).json({ error: "docente no encontrado" });
-    res.json(buildMatrixStats(vista.items, { hoy: vista.hoy, calendario: vista.calendario }));
+    res.json({ ...buildMatrixStats(vista.items, { hoy: vista.hoy, calendario: vista.calendario }), periodo: periodoAdmin(vista) });
   } catch (error) {
     responderError(res, error, "Error en GET /admin/docentes/:docenteId/matriz-stats");
   }
@@ -4273,13 +4310,15 @@ router.get("/docentes/:docenteId/matriz", async (req, res) => {
   }
 
   try {
-    const vista = await loadAdminMatrix(docenteId);
+    const vista = await loadAdminMatrix(docenteId, req);
     if (!vista) return res.status(404).json({ error: "docente no encontrado" });
     const stats = buildMatrixStats(vista.items, { hoy: vista.hoy, calendario: vista.calendario });
     res.json({
       items: vista.items.map(itemParaApi),
       resumen: stats.resumen,
       semana_actual: stats.semana_actual,
+      calendario: stats.calendario,
+      periodo: periodoAdmin(vista),
       hoy: vista.hoy,
     });
   } catch (error) {
@@ -4300,7 +4339,15 @@ router.get("/docentes/:docenteId/iniciativas", async (req, res) => {
     if (docente.rowCount === 0) {
       return res.status(404).json({ error: "Docente no encontrado" });
     }
-    res.json({ iniciativas: await loadAssignedInitiatives(docenteId) });
+    let iniciativas = await loadAssignedInitiatives(docenteId);
+    // Fase 5: un perfil con alcance solo ve las iniciativas del docente con actividad en el semestre activo.
+    const semIni = semestreDelAlcance(req);
+    if (semIni && iniciativas.length) {
+      const r = await pool.query(`SELECT p.id FROM proyectos p WHERE p.id = ANY($1::int[]) AND ${sqlIniciativaConActividad("p", "$2")}`, [iniciativas.map((i) => i.id), semIni]);
+      const ok = new Set(r.rows.map((f) => Number(f.id)));
+      iniciativas = iniciativas.filter((i) => ok.has(Number(i.id)));
+    }
+    res.json({ iniciativas });
   } catch (error) {
     console.error("Error en GET /admin/docentes/:docenteId/iniciativas", error);
     res.status(500).json({ error: "Error interno" });
@@ -4662,6 +4709,7 @@ router.get("/avance-consolidado", async (req, res) => {
         if (month.mes && !meses.includes(month.mes)) meses.push(month.mes);
         return {
           mes: month.mes,
+          clave: month.clave ?? null,
           completados: month.reportados, // alias histórico = reportados
           reportados: month.reportados,
           aprobados: month.aprobados,

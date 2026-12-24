@@ -126,7 +126,8 @@ export default function IndicadoresGrupo() {
     }
   }, [semestre]);
 
-  useEffect(() => { setSel(null); void cargarGrupos(); }, [cargarGrupos]);
+  // Fase 5: al cambiar de semestre se vacía la lista anterior (no se muestran grupos de otro semestre mientras carga el nuevo).
+  useEffect(() => { setSel(null); setGrupos([]); void cargarGrupos(); }, [cargarGrupos]);
 
   useEffect(() => {
     if (sel == null) return;

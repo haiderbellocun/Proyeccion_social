@@ -29,12 +29,13 @@
     "test:integraciones": "node --test \"test/integraciones/*.test.js\"",
     "test:integration:preaprobacion": "node scripts/test-aislado.js test/integration/preaprobacion.integration.test.js",
     "test:integration:preaprobacion:sin-fase31": "node scripts/test-aislado.js --sin-fase31 test/integration/preaprobacion.integration.test.js",
+    "test:integration:calendario": "node scripts/test-aislado.js test/integration/calendario-aislamiento.integration.test.js",
     "test:integraciones:db": "node scripts/test-aislado.js test/integration/integraciones.integration.test.js test/integration/integraciones-rol.integration.test.js",
     "test:integration:pruebas-publicas": "node --test --test-concurrency=1 test/integration/pruebas-publicas.integration.test.js",
     "piloto:pruebas:seed": "node scripts/piloto-pruebas-seed.js",
     "piloto:pruebas:humo": "node scripts/pruebas-publicas-humo.mjs",
     "test:integration:todo": "npm run test:integration:protegidos && npm run test:integration:aislada",
-    "test:integration:protegidos": "node --env-file=.env.test --test --test-concurrency=1 test/integration/historicos.integration.test.js test/integration/historicos11.integration.test.js test/integration/historicos12.integration.test.js test/integration/asignacion-docente-servicio.integration.test.js test/integration/asignacion-grupo-concurrencia.integration.test.js test/integration/esquema-pendiente.integration.test.js test/integration/piloto-recorrido.integration.test.js test/integration/seguimiento-operativo.integration.test.js test/integration/avance-acumulado.integration.test.js test/integration/roles-responsables.integration.test.js test/integration/documento-identidad.integration.test.js test/integration/migrador.integration.test.js test/integration/indicadores-canonicos.integration.test.js test/integration/autorizacion-alcance.integration.test.js test/integration/preaprobacion.integration.test.js"
+    "test:integration:protegidos": "node --env-file=.env.test --test --test-concurrency=1 test/integration/historicos.integration.test.js test/integration/historicos11.integration.test.js test/integration/historicos12.integration.test.js test/integration/asignacion-docente-servicio.integration.test.js test/integration/asignacion-grupo-concurrencia.integration.test.js test/integration/esquema-pendiente.integration.test.js test/integration/piloto-recorrido.integration.test.js test/integration/seguimiento-operativo.integration.test.js test/integration/avance-acumulado.integration.test.js test/integration/roles-responsables.integration.test.js test/integration/documento-identidad.integration.test.js test/integration/migrador.integration.test.js test/integration/indicadores-canonicos.integration.test.js test/integration/autorizacion-alcance.integration.test.js test/integration/preaprobacion.integration.test.js test/integration/calendario-aislamiento.integration.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

@@ -212,7 +212,12 @@ test("buildMatrixStats: meses dinámicos, semanas por calendario y claves histó
     fila("2026-08-20", { mes: "agosto", semana_numero: 3 }),
   ];
   const st = buildMatrixStats(items, { hoy: HOY, calendario: cal });
-  assert.deepEqual(st.por_mes.map((m) => m.mes), ["Febrero", "Agosto", "Marzo"]);
+  // Fase 5 (cambio intencional): los meses salen del CALENDARIO del semestre (todos, en orden cronológico, también los vacíos) y no de la
+  // etiqueta `mes` de la plantilla. Antes aparecía «Agosto» entre febrero y marzo; el ítem del 20 de agosto cae fuera del semestre y se
+  // informa aparte, sin perderse.
+  assert.deepEqual(st.por_mes.map((m) => m.mes), ["Febrero", "Marzo", "Abril", "Mayo", "Junio", "Fuera del periodo"]);
+  assert.deepEqual(st.por_mes.map((m) => m.total), [1, 1, 0, 0, 0, 1]);
+  assert.equal(st.por_mes.at(-1).clave, "fuera_del_periodo");
   const feb = st.por_mes[0];
   assert.equal(feb.completados, 1);
   assert.equal(feb.porcentaje_mensual, 100);

@@ -26,7 +26,8 @@ interface Alcance {
 interface MetricasPayload {
   alcance?: Alcance;
   resumen: { total_reportes: number; aprobados: number; pendientes: number; con_observaciones: number; porcentaje_aprobacion: number | null };
-  por_mes: { mes: string; total: number; aprobados: number; observados: number; pendientes: number }[];
+  /** Fase 5: `clave` (YYYY-MM) y `estado` vienen del calendario del semestre en el backend. */
+  por_mes: { mes: string; clave?: string | null; estado?: "transcurrido" | "actual" | "futuro" | null; total: number; aprobados: number; observados: number; pendientes: number }[];
   por_grupo: {
     grupo_id: number;
     grupo_nombre: string;
@@ -175,6 +176,8 @@ export default function ReportsMetrics() {
   /* ───────── por mes (semestre consultado) ───────── */
   const calendario = data?.alcance?.calendario ?? null;
   const categoriasMes = useMemo<Categoria[]>(() => {
+    // Fase 5: el estado de cada mes (y su año) lo da el backend con el calendario real del semestre; ya no se deduce por el nombre del mes.
+    // Respuesta antigua sin `estado`: el mes se compara con los inicios de mes del calendario (regla anterior).
     const hoy = hoyServidor;
     const iniciosMes: { idx: number; primero: string }[] = [];
     if (calendario) {
@@ -188,10 +191,12 @@ export default function ReportsMetrics() {
     return (data?.por_mes ?? []).map((r) => {
       const idx = MESES.indexOf(r.mes.trim().toLowerCase());
       const coinc = idx >= 0 ? iniciosMes.filter((x) => x.idx === idx) : [];
-      const futuro = hoy && coinc.length === 1 ? coinc[0].primero > hoy : false;
+      const futuro = r.estado != null ? r.estado === "futuro" : hoy && coinc.length === 1 ? coinc[0].primero > hoy : false;
+      const cruzaAnio = calendario ? calendario.fecha_inicio.slice(0, 4) !== calendario.fecha_fin.slice(0, 4) : false;
+      const label = cruzaAnio && r.clave ? `${r.mes} ${r.clave.slice(0, 4)}` : r.mes;
       return {
-        id: r.mes,
-        label: r.mes,
+        id: r.clave ?? r.mes,
+        label,
         sub: `${n0(r.total)} ${r.total === 1 ? "envío" : "envíos"}`,
         futuro,
         valores: [

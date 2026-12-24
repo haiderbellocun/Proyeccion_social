@@ -95,7 +95,7 @@ Implementado en la fase 4B con un permiso propio `revision.aprobar` (no `revisio
 |---|---|---|
 | `entregable` | `COALESCE(e.docente_id, p.docente_responsable_id)` vía `proyecto_semanas` → `proyectos` | `grupos_matriz.semestre` de su plantilla (sin plantilla: no atribuible → no se expone a perfiles limitados) |
 | `evidencia` | `entregable_evidencias` → entregable | igual que el entregable |
-| `proyecto` | responsable + colaboradores (`proyecto_docentes`) | no aplica (una iniciativa no pertenece a un semestre) |
+| `proyecto` | responsable + colaboradores (`proyecto_docentes`) | perfiles limitados: con **actividad en el semestre activo** (`sqlIniciativaConActividad`, fase 5; si no, 404) |
 | `plantilla_docente` | plantilla del grupo **actual** del docente indicado (`usuarios.grupo_matriz_id`) | semestre del grupo |
 
 Reglas: inexistente → `null`; alcance global → sí, salvo un semestre anterior sin `seguimiento.historico`; perfil con alcance → algún docente del recurso asignado y vigente **y** recurso del semestre activo. Fuera de alcance se responde **404**, como antes (no revela si existe). Un permiso faltante sigue siendo **403**.
@@ -188,7 +188,7 @@ Escalamiento horizontal comprobado:
 3. Perfiles limitados restringidos al semestre activo; coordinación con todos los históricos.
 4. Coordinación con alcance **institucional global**. Un alcance por escuela, programa o regional no existe en el modelo y requeriría una migración (tabla de ámbito), que no se creó.
 5. Matriz objetivo de la fase 4 (§4): quién revisa preliminarmente, quién aprueba, quién observa y quién califica.
-6. Las iniciativas (`/admin/proyectos`, `/docentes/:id/iniciativas`) no pertenecen a un semestre: un perfil limitado ve las iniciativas de sus docentes asignados aunque hayan empezado en semestres anteriores.
+6. ~~Las iniciativas no pertenecen a un semestre: un perfil limitado ve las iniciativas de sus docentes asignados aunque hayan empezado en semestres anteriores.~~ **Resuelto en la fase 5:** un perfil limitado solo ve iniciativas con actividad en el semestre activo (periodo que se cruza, semanas o entregables del semestre; las vigentes sin fin conocido no se ocultan). Ver `CALENDARIO_Y_AISLAMIENTO_SEMESTRAL.md` §9.
 7. Las cantidades 1 / 3 / 3 / 6 son operativas: no se imponen en el código.
 
 ## 11. Fase 4B (preaprobación): implementada, apagada por omisión
@@ -209,3 +209,15 @@ Con `PROYSOCIAL_FLUJO_PREAPROBACION` ausente esta matriz efectiva **no cambia** 
 - **Separación de funciones:** quien preaprobó un envío no lo aprueba (409 `MISMO_REVISOR`), aunque cambie de rol; sin excepción para el administrador.
 - **Escalamiento comprobado** (integración y E2E): vertical (pasante no aprueba, analista no preaprueba, gestor y coordinación no deciden), horizontal e IDOR/BOLA (otro docente, otro semestre, id inexistente → 404), manipulación de `envio_numero`/`evidencias_ids` (409) y del estado en el frontend (el backend revalida).
 - Detalle completo: `docs/FLUJO_PREAPROBACION.md`.
+
+## 12. Fase 5 (calendario y aislamiento semestral)
+
+Sin permisos nuevos ni cambios en la matriz de permisos. Se cierran huecos de alcance en el backend (detalle en `CALENDARIO_Y_AISLAMIENTO_SEMESTRAL.md` §8):
+
+| Ruta | Perfiles limitados (gestor, analista, pasante) | Administración y coordinación (`seguimiento.historico`) |
+|---|---|---|
+| `/admin/docentes/:id/matriz`, `/matriz-stats`, `/perfil` | Siempre el semestre activo; sin matriz en el activo → vacía con `periodo.motivo` (antes: grupo vigente aunque fuera de un semestre anterior) | `?semestre=` con el historial de grupos (`docente_grupo_matriz`); sin parámetro, como antes |
+| `/admin/docentes` (avance e indicadores de la lista) | Semestre activo | Como antes |
+| `/admin/proyectos`, `/proyectos/:id/docentes`, `/docentes/:id/iniciativas` | Solo iniciativas con actividad en el semestre activo | Todas |
+| `/admin/seguimiento?semestre=<anterior>` | 403 (fase 3) | Incluye a los docentes que cambiaron de grupo (historial) |
+| `/docente/:id/matriz?semestre=` | — | El propio docente: sus semestres con matriz, solo lectura; sin matriz → 404 `SEMESTRE_SIN_MATRIZ` |

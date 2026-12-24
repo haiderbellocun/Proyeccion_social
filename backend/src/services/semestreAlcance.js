@@ -165,3 +165,29 @@ export async function construirAlcance(db, semestre, { hoy, vacio, extraAdverten
     advertencias,
   };
 }
+
+/**
+ * Fase 5 · ¿La iniciativa `alias` tiene ACTIVIDAD en el semestre `param` (código)? Solo relaciones almacenadas; nunca la fecha de creación:
+ *   1. su periodo [fecha_inicio, fin] se cruza con el del semestre. El fin es fecha_fin_estimada o, sin ella, inicio + semanas·7 − 1; una
+ *      iniciativa sin fin conocido y no finalizada se considera vigente (no se oculta una iniciativa vigente que empezó antes);
+ *   2. o alguna de sus semanas (proyecto_semanas) empieza dentro del semestre;
+ *   3. o tiene un entregable cuya plantilla pertenece a un grupo de ese semestre.
+ * Una iniciativa permanente puede tener actividad en varios semestres: esto decide si se MUESTRA en el semestre consultado, no la modifica.
+ */
+export function sqlIniciativaConActividad(alias, param) {
+  return `EXISTS (
+    SELECT 1 FROM semestres sx
+    WHERE sx.codigo = ${param}
+      AND (
+        (${alias}.fecha_inicio <= sx.fecha_fin
+          AND (COALESCE(${alias}.fecha_fin_estimada, CASE WHEN ${alias}.semanas IS NOT NULL THEN ${alias}.fecha_inicio + (${alias}.semanas * 7 - 1) END) >= sx.fecha_inicio
+               OR (${alias}.fecha_fin_estimada IS NULL AND ${alias}.semanas IS NULL AND ${alias}.estado IS DISTINCT FROM 'finalizado')))
+        OR EXISTS (SELECT 1 FROM proyecto_semanas psx WHERE psx.proyecto_id = ${alias}.id AND psx.fecha_inicio BETWEEN sx.fecha_inicio AND sx.fecha_fin)
+        OR EXISTS (
+          SELECT 1 FROM proyecto_semanas psx
+          JOIN proyecto_entregables pex ON pex.proyecto_semana_id = psx.id
+          JOIN plantilla_entregables tx ON tx.id = pex.plantilla_id
+          JOIN grupos_matriz gx ON gx.id = tx.grupo_id
+          WHERE psx.proyecto_id = ${alias}.id AND gx.semestre = sx.codigo)
+      ))`;
+}

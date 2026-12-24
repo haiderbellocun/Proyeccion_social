@@ -4,7 +4,7 @@
 |---|---|
 | Diagnóstico | 22-dic-2026, sobre `integracion-bloque1-main` (HEAD `5502be8`) |
 | Rama de trabajo | `feat/ajustes-proysocial-diciembre-2026` (creada desde `integracion-bloque1-main` el 22-dic-2026) |
-| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) implementada y probada en local, sin commit; flujo APAGADO por omisión** · REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
+| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) en commit `37d725c`, flujo APAGADO por omisión · Fase 5 (calendario dinámico y aislamiento semestral) implementada y probada en local, sin commit y sin migraciones** · REQ-02 implementado; REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
 | Alcance | Código y pruebas locales. Sin despliegue, sin GCP, sin Cloud SQL, sin bases remotas, sin datos reales |
 
 > **Fuente de los requerimientos.** REQ-01…REQ-09 provienen del resumen de requerimientos socializados el martes 15 de diciembre de 2026, suministrado por el responsable del proyecto. **No es un acta formal firmada**: cualquier criterio marcado «por confirmar» debe ratificarse antes de implementarse.
@@ -15,7 +15,7 @@
 
 | Elemento | Estado |
 |---|---|
-| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: cambios locales sin commit |
+| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: `37d725c` (sincronizada con `origin`). Fase 5: cambios locales sin commit |
 | Rama base | `integracion-bloque1-main` (`5502be8`), sincronizada con `origin` |
 | Stash | `stash@{0}` propuesta QA con invitaciones (descartada el 2-dic), intacta |
 | `gateway/` | **Excluida localmente** con `.git/info/exclude` (no con `.gitignore`, que es versionado). Ver 1.1 |
@@ -279,6 +279,7 @@ Criterios comunes a todos:
 | Aceptación | En un semestre B la matriz y el cronograma muestran solo los meses entre `fecha_inicio` y `fecha_fin` (normalmente agosto–noviembre) y en A los suyos; ningún entregable se pierde (los que caerían fuera se señalan) |
 | Pruebas | Unitarias de derivación de mes por fecha; integración con semestres A y B sintéticos; históricos protegidos sin cambios (`historicos*.integration`); E2E `matrices`, `docente` |
 | Fase | 3B |
+| Avance (24-dic, fase 5) | **Implementado sin migraciones:** calendario canónico (`construirCalendario` en `matrizService.js`), mes de cada ítem por su fecha efectiva (`mes_academico`, `ubicacion_periodo`), «Fuera del periodo» explícito, avance por mes con los meses del semestre, matriz histórica con `docente_grupo_matriz`, aislamiento de iniciativas y de la matriz para perfiles limitados. La clonación con `MES_DESTINO_SQL` no se tocó (la etiqueta ya no decide la agrupación). Pruebas: unidad 14, integración 11, frontend 3, E2E 22. Ver `docs/CALENDARIO_Y_AISLAMIENTO_SEMESTRAL.md` |
 
 #### REQ-03 · Reportes agrupados por escuela con avance semanal por docente
 

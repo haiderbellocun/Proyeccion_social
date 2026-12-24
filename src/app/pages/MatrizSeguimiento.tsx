@@ -2,7 +2,7 @@
 // La versión anterior (Tinta) se conserva en MatrizSeguimientoTinta.tsx. Los endpoints, las validaciones y las reglas de envío,
 // reenvío y retiro son exactamente los de antes: el frontend solo presenta los datos que entrega el backend.
 import { type PeriodoDocente } from "../lib/periodoDocente";
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { FileText, Loader2 } from "lucide-react";
 import { type EstadoEntregable, type IndicadoresSeguimiento, type SemanaActual } from "../data/matrizConstants";
@@ -92,6 +92,11 @@ export default function MatrizSeguimiento() {
   const [semana, setSemana] = useState<SemanaActual | null>(null);
   const [hoy, setHoy] = useState<string | null>(null);
   const [periodo, setPeriodo] = useState<PeriodoDocente | null>(null);
+  // Fase 5: consulta del propio historial. "" = semestre activo; otro código = semestre anterior en SOLO LECTURA (lo valida el backend).
+  const [semestreConsulta, setSemestreConsulta] = useState("");
+  const [semestresDisponibles, setSemestresDisponibles] = useState<{ codigo: string; activo: boolean }[]>([]);
+  const solicitud = useRef(0);
+  const historico = semestreConsulta !== "";
   const [perfil, setPerfil] = useState<PerfilDocente | null>(null);
   const [porMes, setPorMes] = useState<PorMesRow[] | null>(null);
   const [loadingMatrix, setLoadingMatrix] = useState(true);
@@ -115,16 +120,21 @@ export default function MatrizSeguimiento() {
       setLoadingMatrix(false);
       return;
     }
+    const mia = ++solicitud.current;
+    const qs = semestreConsulta ? `?semestre=${encodeURIComponent(semestreConsulta)}` : "";
     try {
       setLoadError(null);
       const [resPerfil, resMatriz, resStats] = await Promise.all([
         fetch(`${API_BASE}/docente/${userId}/perfil`),
-        fetch(`${API_BASE}/docente/${userId}/matriz`),
-        fetch(`${API_BASE}/docente/${userId}/matriz-stats`),
+        fetch(`${API_BASE}/docente/${userId}/matriz${qs}`),
+        fetch(`${API_BASE}/docente/${userId}/matriz-stats${qs}`),
       ]);
+      if (mia !== solicitud.current) return;
       if (!resMatriz.ok) throw new Error("Error al cargar matriz");
       const data = await resMatriz.json();
+      if (mia !== solicitud.current) return;
       setEntregables(Array.isArray(data.items) ? data.items : []);
+      if (Array.isArray(data.semestres_disponibles)) setSemestresDisponibles(data.semestres_disponibles);
       setResumen(data.resumen ?? null);
       setSemana(data.semana_actual ?? null);
       setHoy(typeof data.hoy === "string" ? data.hoy : null);
@@ -151,6 +161,7 @@ export default function MatrizSeguimiento() {
         setPerfil(null);
       }
     } catch (err) {
+      if (mia !== solicitud.current) return;
       console.error(err);
       notify.error("No se pudo cargar la información. Intente de nuevo más tarde.");
       setLoadError("No se pudo cargar tu matriz. Revisa la conexión e intenta de nuevo.");
@@ -158,12 +169,15 @@ export default function MatrizSeguimiento() {
       setResumen(null);
       setPerfil(null);
     } finally {
-      setLoadingMatrix(false);
+      if (mia === solicitud.current) setLoadingMatrix(false);
     }
-  }, [userId]);
+  }, [userId, semestreConsulta]);
 
+  // Fase 5: al cambiar de semestre se vacía la vista anterior (no se mezclan datos de dos periodos).
   useEffect(() => {
     setLoadingMatrix(true);
+    setEntregables([]);
+    setPorMes(null);
     void cargar();
   }, [cargar, recarga]);
 
@@ -392,12 +406,21 @@ export default function MatrizSeguimiento() {
       seleccionInicial={notificationTemplateId}
       acciones={
         <>
+          {semestresDisponibles.some((s) => !s.activo) && (
+            <label className="b2-acc-fila" style={{ gap: 6 }}>
+              <span className="b2-label" style={{ margin: 0 }}>Semestre</span>
+              <select className="b2-sel" aria-label="Semestre consultado" value={semestreConsulta} onChange={(e) => setSemestreConsulta(e.target.value)} data-testid="matriz-semestre">
+                <option value="">Semestre activo</option>
+                {semestresDisponibles.filter((s) => !s.activo).map((s) => <option key={s.codigo} value={s.codigo}>{s.codigo} · consulta</option>)}
+              </select>
+            </label>
+          )}
           {perfil?.link_drive && esHttp(perfil.link_drive) && <a href={perfil.link_drive} target="_blank" rel="noopener noreferrer" className="b2-btn">Mi carpeta de Drive</a>}
-          <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate("/docente/reportar")}><FileText width={16} height={16} aria-hidden /> Reportar entregable</button>
+          {!historico && <button type="button" className="b2-btn b2-btn-primary" onClick={() => navigate("/docente/reportar")}><FileText width={16} height={16} aria-hidden /> Reportar entregable</button>}
         </>
       }
-      perfil={perfilUi}
-      renderAcciones={renderAccion}
+      perfil={historico ? <>{perfilUi}<p className="b2-mx-aviso" role="note">Consulta de un semestre anterior: solo lectura. Las acciones de reporte solo están disponibles en el semestre activo.</p></> : perfilUi}
+      renderAcciones={historico ? () => null : renderAccion}
       historialRuta={(i) => (i.entregable_id != null ? `/docente/entregables/${i.entregable_id}/historial` : null)}
     />
   );

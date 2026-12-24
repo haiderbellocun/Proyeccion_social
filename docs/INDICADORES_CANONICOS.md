@@ -177,3 +177,12 @@ Presente en cada fila de docente, grupo, programa, regional y consolidado de las
 5. Sin exigibles: «No aplica» (null), excluido de los consolidados por no aportar denominador.
 6. Lo reportado como métrica operativa separada; «preaprobado» (REQ-06, fase 4B) es un conteo interno solo con el flujo activo; fórmulas sin cambios.
 7. Retiro futuro de los alias obsoletos `avance_real` / `porcentaje_real` (= reportado) en una versión 2 del contrato, con aviso a los consumidores de la API.
+
+## Fase 5 · Agrupación por periodo (sin cambios de fórmula)
+
+- `por_mes` (`buildMatrixStats`, `/docente/:id/dashboard-stats` `byMonth`, `/avance-consolidado`) agrupa por los **meses del calendario del semestre** (`construirCalendario`) según la **fecha efectiva** de cada ítem (con excepción). Ya no usa la etiqueta `plantilla_entregables.mes`. Orden cronológico, con clave `YYYY-MM`.
+- Todos los meses del semestre aparecen. Un mes sin entregables tiene `total = 0` y porcentajes `null`, nunca 0 %.
+- Los ítems con fecha fuera del semestre forman la fila `fuera_del_periodo` y siguen contando en los totales del semestre. Los ítems sin fecha forman la fila `sin_fecha`.
+- Cada fila lleva `clave` y `estado` (`transcurrido`, `actual` o `futuro`). Un periodo futuro no es incumplimiento.
+- `/admin/metricas` `por_mes` (conteos operativos, fila 16) añade `clave` y `estado` del calendario, con la misma población.
+- `metricasPorSemana`, `evolucionAcumulada`, `contextoCorte` y el resto de las fórmulas no cambian. La API institucional conserva `mes` y `semana` de la plantilla.

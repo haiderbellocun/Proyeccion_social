@@ -11,7 +11,7 @@
 // Zona horaria America/Bogotá (hoyBogota / fechaBogota). Sin migraciones ni tablas nuevas.
 import {
   ErrorNegocio, avanceAcumulado, buildMatrixStats, contextoCorte, etiquetaMes, evolucionAcumulada, fechaBogota, hoyBogota, itemParaApi,
-  loadAssignedInitiativesMap, loadMatrixForDocentes, metricasConNulos, round1, semanaActual, sumarDias,
+  loadAssignedInitiativesMap, loadMatrixForDocentes, metricasConNulos, round1, semanaActual, sumarDias, construirCalendario, mesDeFecha,
 } from "./matrizService.js";
 import { construirAlcance, leerSemestreParam, resolverSemestre } from "./semestreAlcance.js";
 import { estadoEsquema } from "./permisos.js";
@@ -89,7 +89,8 @@ export function leerFiltros(query = {}) {
     escuelaId: entero(query.escuela_id, "escuela_id"),
     iniciativaId: entero(query.iniciativa_id, "iniciativa_id"),
     tipoIniciativa: tipo,
-    mes: mes ? etiquetaMes(mes) : null,
+    // Fase 5: el mes se acepta como clave del calendario (YYYY-MM) o como nombre (compatibilidad); se compara con el mes de la fecha efectiva.
+    mes: mes ? (/^\d{4}-\d{2}$/.test(mes) ? mes : etiquetaMes(mes)) : null,
     semana: entero(query.semana, "semana", { min: 1, max: 60 }),
     // periodo=semestre: sin semana ni mes, el periodo es TODO el semestre (en lugar de la semana en curso).
     todoElSemestre: texto(query.periodo, "periodo") === "semestre",
@@ -102,11 +103,15 @@ export function leerFiltros(query = {}) {
 /** Periodo elegido: semana y/o mes (se combinan con Y); sin ninguno, la semana en curso; fuera de calendario, todo el semestre. */
 export function resolverPeriodo(f, calendario, hoy) {
   if (f.semana || f.mes) {
-    const desde = f.semana && calendario ? sumarDias(calendario.fecha_inicio, (f.semana - 1) * 7) : null;
-    const partes = [f.semana ? `Semana ${f.semana}` : null, f.mes ? f.mes : null].filter(Boolean);
+    const mesCal = f.mes && calendario ? construirCalendario(calendario, { hoy }).meses.find((m) => m.clave === f.mes || m.nombre === f.mes) ?? null : null;
+    let desde = f.semana && calendario ? sumarDias(calendario.fecha_inicio, (f.semana - 1) * 7) : null;
+    let hasta = desde ? sumarDias(desde, 6) : null;
+    if (!f.semana && mesCal) { desde = mesCal.desde; hasta = mesCal.hasta; }
+    const nombreMes = mesCal?.nombre ?? f.mes;
+    const partes = [f.semana ? `Semana ${f.semana}` : null, f.mes ? nombreMes : null].filter(Boolean);
     return {
       tipo: f.semana && f.mes ? "semana_mes" : f.semana ? "semana" : "mes",
-      semana: f.semana, mes: f.mes, desde, hasta: desde ? sumarDias(desde, 6) : null, etiqueta: partes.join(" · "), origen: "filtro",
+      semana: f.semana, mes: nombreMes, mes_clave: mesCal?.clave ?? null, desde, hasta, etiqueta: partes.join(" · "), origen: "filtro",
     };
   }
   if (f.todoElSemestre) return { tipo: "semestre", semana: null, mes: null, desde: null, hasta: null, etiqueta: "Todo el semestre", origen: "filtro" };
@@ -117,7 +122,10 @@ export function resolverPeriodo(f, calendario, hoy) {
   return { tipo: "semestre", semana: null, mes: null, desde: null, hasta: null, etiqueta: "Todo el semestre", origen: "sin_semana_en_curso" };
 }
 
-const enPeriodo = (it, per) => (per.semana ? Number(it.semana_numero) === per.semana : true) && (per.mes ? it.mes === per.mes : true);
+// Fase 5: con calendario, el mes de un ítem es el de su fecha efectiva (mes_academico) dentro del semestre; sin calendario, la etiqueta.
+const enMes = (it, per) =>
+  per.mes_clave ? it.ubicacion_periodo === "en_periodo" && it.mes_academico === per.mes_clave : it.mes_calendario ? it.mes_calendario === per.mes : it.mes === per.mes;
+const enPeriodo = (it, per) => (per.semana ? Number(it.semana_numero) === per.semana : true) && (per.mes ? enMes(it, per) : true);
 const requiereAccion = (it) => it.clasificacion.requiere_accion_docente === true;
 const demostrable = (it) => it.iniciativa_id != null && FUENTES_DEMOSTRABLES.has(it.iniciativa_fuente);
 
@@ -314,15 +322,19 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
   };
 
   // 5) opciones de filtro (sobre lo que de verdad existe)
-  const meses = [];
+  // Fase 5: los meses son los del CALENDARIO del semestre (todos, en orden cronológico), no las etiquetas de las plantillas.
   const itemsTodos = entradas.flatMap((e) => e.items);
-  for (const it of [...itemsTodos].sort((a, b) => (a.semana_numero || 1e9) - (b.semana_numero || 1e9))) if (it.mes && !meses.includes(it.mes)) meses.push(it.mes);
+  const calCanonico = construirCalendario(calendario, { hoy });
+  const meses = [];
+  if (calendario) for (const m of calCanonico.meses) meses.push(m.nombre);
+  else for (const it of [...itemsTodos].sort((a, b) => (a.semana_numero || 1e9) - (b.semana_numero || 1e9))) if (it.mes && !meses.includes(it.mes)) meses.push(it.mes);
   const semanas = calendario
     ? Array.from({ length: calendario.num_semanas }, (_, i) => {
         const n = i + 1;
         const desde = sumarDias(calendario.fecha_inicio, i * 7);
         const delaSemana = itemsTodos.filter((it) => Number(it.semana_numero) === n);
-        return { numero: n, desde, hasta: sumarDias(desde, 6), actual: semActual.numero === n, programados: delaSemana.length, mes: delaSemana[0]?.mes ?? null };
+        const sc = calCanonico.semanas[i];
+        return { numero: n, desde, hasta: sc?.hasta ?? sumarDias(desde, 6), parcial: sc?.parcial ?? false, estado: sc?.estado ?? null, actual: semActual.numero === n, programados: delaSemana.length, mes: mesDeFecha(desde) || null };
       })
     : [];
   const programasOpc = new Map();
@@ -336,6 +348,7 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
   for (const p of programasOpc.values()) if (p.escuela_id != null) escuelasOpc.set(p.escuela_id, { id: p.escuela_id, nombre: p.escuela });
   const opciones = {
     semanas, meses,
+    meses_calendario: calCanonico.meses,
     grupos: ctx.grupos,
     programas: [...programasOpc.values()].map((p) => ({ id: p.id, nombre: p.nombre })).sort((a, b) => a.nombre.localeCompare(b.nombre)),
     escuelas: [...escuelasOpc.values()].sort((a, b) => a.nombre.localeCompare(b.nombre)),
@@ -389,6 +402,7 @@ export async function consultarSeguimiento(db, query = {}, { alcance: alcanceUsu
 
   return {
     semestre: { codigo: semestre.codigo, activo: semestre.activo, calendario },
+    calendario: construirCalendario(calendario, { hoy, activo: semestre.activo }),
     hoy, zona_horaria: "America/Bogota",
     semana_actual: semActual,
     filtros: { ...f, estado: f.estado },
@@ -442,7 +456,7 @@ export async function consultarSeguimientoDocente(db, docenteId, query = {}, { p
   const compacto = (it) => {
     const api = itemParaApi(it);
     return {
-      plantilla_id: it.plantilla_id, entregable_id: it.entregable_id, entregable: it.entregable, numero: it.numero, mes: it.mes, semana: it.semana_numero,
+      plantilla_id: it.plantilla_id, entregable_id: it.entregable_id, entregable: it.entregable, numero: it.numero, mes: it.mes, mes_academico: it.mes_academico ?? null, mes_calendario: it.mes_calendario ?? null, ubicacion_periodo: it.ubicacion_periodo ?? null, semana: it.semana_numero,
       fecha_inicio: it.fecha_inicio_calculada, fecha_fin: it.fecha_fin, estado: api.estado, vencido: api.vencido, exigible: api.exigible,
       requiere_correccion: api.estado === "observado", comentario_revision: it.comentario_revision, horas: it.horas,
       iniciativa: it.iniciativa_id != null ? { id: it.iniciativa_id, titulo: it.iniciativa_titulo, tipo: it.iniciativa_tipo, relacion: demostrable(it) ? "demostrada" : it.iniciativa_fuente === "inferida" ? "sugerida_por_nombre" : "ninguna" } : null,
@@ -479,6 +493,7 @@ export async function consultarSeguimientoDocente(db, docenteId, query = {}, { p
       responsables: esquema.roles && semestre.codigo ? ((await mapaResponsables(db, semestre.codigo)).get(id) ?? { analista: null, gestor: null, pasante: null }) : null,
     },
     semestre: { codigo: semestre.codigo, activo: semestre.activo, calendario },
+    calendario: construirCalendario(calendario, { hoy, activo: semestre.activo }),
     hoy, periodo,
     sin_matriz: items.length === 0,
     motivo_sin_matriz: items.length === 0

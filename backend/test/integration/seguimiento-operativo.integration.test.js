@@ -229,10 +229,27 @@ test("11. Los filtros se combinan y recalculan tarjetas, tabla y gráficos con l
   assert.equal(r.data.tarjetas.docentes_visibles_en_tabla, 1);
   assert.equal(r.data.tarjetas.periodo.programados, 2);
   assert.equal(r.data.tarjetas.docentes_con_pendientes, 1);
-  // Mes académico
-  const mes = await seg("&mes=Septiembre");
-  assert.equal(mes.data.periodo.tipo, "mes");
-  assert.equal(mes.data.tarjetas.periodo.programados, 4, "semanas 1 y 2 de g1 × 2 docentes");
+  // Mes académico. Fase 5 (cambio intencional): el mes es el del CALENDARIO del semestre (mes de la fecha efectiva), no la etiqueta
+  // «Septiembre» de la plantilla del fixture (sus fechas reales dependen del día de ejecución). Antes se esperaba 4 = semanas 1 y 2 de g1
+  // por su etiqueta; ahora se exige que el periodo cuente EXACTAMENTE los ítems de la población cuya fecha límite cae en ese mes, por clave
+  // y por nombre, y que una etiqueta ajena al semestre no traiga entregables.
+  const opc = (await seg("&periodo=semestre")).data.opciones.meses_calendario;
+  assert.ok(opc.length >= 1);
+  for (const m of opc) {
+    let esperado = 0;
+    for (const d of [ctx.u.d1, ctx.u.d2, ctx.u.d3]) {
+      const mz = await api(`/admin/docentes/${d.id}/matriz?semestre=${SA}`);
+      esperado += mz.data.items.filter((i) => i.ubicacion_periodo === "en_periodo" && i.fecha_fin_calculada?.slice(0, 7) === m.clave).length;
+    }
+    for (const valor of [m.clave, m.nombre]) {
+      const mes = await seg(`&mes=${encodeURIComponent(valor)}`);
+      assert.equal(mes.data.periodo.tipo, "mes");
+      assert.equal(mes.data.periodo.mes_clave, m.clave);
+      assert.equal(mes.data.tarjetas.periodo.programados, esperado, `mes ${valor}`);
+    }
+  }
+  const ajeno = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"].find((n) => !opc.some((m) => m.nombre === n));
+  assert.equal((await seg(`&mes=${ajeno}`)).data.tarjetas.periodo.programados, 0, "un mes ajeno al semestre no trae entregables");
   // Programa y escuela
   const prog = await seg(`&programa_id=${ctx.prog1}`);
   assert.deepEqual(prog.data.docentes.map((d) => d.id).sort(), [ctx.u.d1.id, ctx.u.d2.id].sort());

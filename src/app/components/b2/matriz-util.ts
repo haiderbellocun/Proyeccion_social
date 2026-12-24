@@ -23,6 +23,32 @@ export const nombreMes = (iso: string) => {
   return { nombre: MES_LARGO[m - 1], anio: y, clave: `${y}-${m}` };
 };
 
+/**
+ * Fase 5 · Mes de un entregable para agrupar y filtrar la matriz. Lo decide el backend con el calendario real del semestre (mes de la FECHA
+ * EFECTIVA, con la excepción individual aplicada): `mes_academico` = YYYY-MM. Las fechas fuera del semestre (excepciones autorizadas) y los
+ * entregables sin fecha no se ocultan: forman grupos propios al final. Sin esos campos (respuesta antigua) se usa la etiqueta de la plantilla.
+ */
+export interface MesItem { clave: string; etiqueta: string; orden: string }
+export const MES_FUERA = "fuera_del_periodo";
+export const MES_SIN_FECHA = "sin_fecha";
+export function mesDeItem(i: { mes?: string | null; mes_academico?: string | null; ubicacion_periodo?: string | null; fecha_inicio_calculada?: string | null }): MesItem {
+  if (i.ubicacion_periodo === "antes_del_periodo" || i.ubicacion_periodo === "despues_del_periodo") return { clave: MES_FUERA, etiqueta: "Fuera del periodo", orden: "9998" };
+  if (i.ubicacion_periodo === "sin_fecha") return { clave: MES_SIN_FECHA, etiqueta: "Sin fecha programada", orden: "9999" };
+  if (i.mes_academico && /^\d{4}-\d{2}$/.test(i.mes_academico)) {
+    const [y, m] = i.mes_academico.split("-").map(Number);
+    const n = MES_LARGO[m - 1];
+    return { clave: i.mes_academico, etiqueta: `${n.charAt(0).toUpperCase()}${n.slice(1)} ${y}`, orden: i.mes_academico };
+  }
+  const m = i.mes?.trim() || "Sin mes";
+  return { clave: `etiqueta:${m}`, etiqueta: m, orden: i.fecha_inicio_calculada ?? "9997" };
+}
+/** Meses distintos de una lista de entregables, en orden cronológico (los grupos especiales al final). */
+export function mesesDeItems<T extends Parameters<typeof mesDeItem>[0]>(items: T[]): MesItem[] {
+  const m = new Map<string, MesItem>();
+  for (const i of items) { const x = mesDeItem(i); const prev = m.get(x.clave); if (!prev || x.orden < prev.orden) m.set(x.clave, x); }
+  return [...m.values()].sort((a, b) => a.orden.localeCompare(b.orden));
+}
+
 /** Calendario del cronograma: semestre activo según el backend; si falta, el rango de los entregables. */
 export interface Calendario {
   inicio: string;

@@ -10,6 +10,7 @@
 import { ErrorNegocio } from "./matrizService.js";
 import { demoPruebas } from "../config/demo.js";
 import { flujosActivos } from "./flujoPreaprobacion.js";
+import { sqlIniciativaConActividad } from "./semestreAlcance.js";
 
 export const ROLES = ["admin", "coordinacion", "gestor", "analista", "pasante", "docente"];
 /** Perfiles que entran al portal administrativo. */
@@ -244,6 +245,12 @@ export async function autorizarRecurso(db, req, tipo, id, extra = null) {
     const activo = req.alcance.semestre ?? (await semestreActivo(db));
     const conSemestre = tipo !== "proyecto";
     if (conSemestre && (!rel.semestre || rel.semestre !== activo)) return null;
+    // Fase 5: una iniciativa no pertenece a un semestre, pero un perfil sin histórico solo la ve si tiene ACTIVIDAD en el semestre activo
+    // (periodo vigente, semanas o entregables del semestre). Así no se consultan iniciativas antiguas de sus docentes.
+    if (tipo === "proyecto") {
+      const r = await db.query(`SELECT 1 FROM proyectos p WHERE p.id = $1 AND ${sqlIniciativaConActividad("p", "$2")}`, [Number(id), activo]);
+      if (r.rowCount === 0) return null;
+    }
   }
   if (req.alcance.global) return rel;
   return rel.docentes.some((d) => enAlcance(req.alcance, d)) ? rel : null;

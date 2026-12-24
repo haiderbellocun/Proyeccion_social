@@ -14,8 +14,8 @@ import { Bullet } from "./Bullet";
 import { ETIQUETAS_INDICADOR } from "../../lib/indicadores";
 import { Dl, enControl, Estado, EstadoIcon, Inspector, Menu, Popover, type Kind } from "./ui";
 import {
-  addDays, armarCalendario, dias, esFecha, ESTATUS_LABEL, ESTATUS_ORDEN, estatusDe, fechaCorta, fechaLarga, nombreMes, tipoEnlace, useMedia,
-  type EstatusKey,
+  addDays, armarCalendario, dias, esFecha, ESTATUS_LABEL, ESTATUS_ORDEN, estatusDe, fechaCorta, fechaLarga, nombreMes, tipoEnlace, useMedia, mesDeItem, mesesDeItems, MES_FUERA,
+  type EstatusKey, type MesItem,
 } from "./matriz-util";
 import "@fontsource-variable/nunito-sans";
 import "./b2.css";
@@ -29,6 +29,11 @@ export interface ItemMatrizB2 {
   fase: string;
   mes: string;
   semana_numero: number;
+  /** Fase 5: mes (YYYY-MM) de la fecha efectiva según el calendario del semestre, y si la fecha cae dentro del semestre. */
+  mes_academico?: string | null;
+  mes_calendario?: string | null;
+  semana_academica?: number | null;
+  ubicacion_periodo?: "en_periodo" | "antes_del_periodo" | "despues_del_periodo" | "sin_fecha";
   entregable: string;
   descripcion_evidencia: string;
   horas: number;
@@ -62,6 +67,10 @@ export interface ItemMatrizB2 {
 /** Avance por mes tal como lo devuelve /matriz-stats (no se recalcula). */
 export interface PorMesRow {
   mes: string;
+  /** Fase 5: clave YYYY-MM del calendario (o fuera_del_periodo / sin_fecha) y estado del mes. */
+  clave?: string | null;
+  estado?: "transcurrido" | "actual" | "futuro" | null;
+  futuro?: boolean;
   total: number;
   reportados?: number;
   aprobados?: number;
@@ -133,7 +142,7 @@ function useFiltrado(items: ItemMatrizB2[], f: Filtros, semanaNum: number | null
   return useMemo(() => items.filter((i) => {
     const k = estatusDe(i.estado, i.semana_numero, semanaNum, i.preaprobado);
     if (f.estatus !== "todos" && (f.estatus === "vencido" ? !i.vencido : k !== f.estatus)) return false;
-    if (f.mes !== "todos" && i.mes !== f.mes) return false;
+    if (f.mes !== "todos" && mesDeItem(i).clave !== f.mes) return false;
     if (f.semana !== 0 && i.semana_numero !== f.semana) return false;
     if (f.categoria !== "todas" && i.categoria !== f.categoria) return false;
     if (q && !`${i.entregable} ${i.iniciativa_titulo} ${i.numero ?? ""} ${i.fase}`.toLowerCase().includes(q)) return false;
@@ -150,10 +159,12 @@ function PanelMeses({ filas, activo, onElegir }: { filas: PorMesRow[]; activo: s
         {filas.map((m) => {
           const rep = m.pct_reportado ?? m.porcentaje_mensual ?? 0;
           const venc = m.vencidos ?? 0;
+          // Fase 5: la clave del calendario identifica el mes (el nombre se repite si el semestre cruza de año).
+          const clave = m.clave ?? `etiqueta:${m.mes}`;
           return (
-            <li key={m.mes}>
-              <button type="button" className="b2-mes-i" data-on={activo === m.mes || undefined} onClick={() => onElegir(m.mes)} aria-pressed={activo === m.mes} title="Filtrar la matriz por este mes">
-                <span className="b2-mes-n"><b>{m.mes}</b><small>{m.reportados ?? 0}/{m.total} reportados · {m.aprobados ?? 0} aprobados{m.total > 0 && m.esperado != null ? ` · ${m.esperado} esperados` : ""}</small></span>
+            <li key={clave}>
+              <button type="button" className="b2-mes-i" data-on={activo === clave || undefined} onClick={() => onElegir(clave)} aria-pressed={activo === clave} title="Filtrar la matriz por este mes">
+                <span className="b2-mes-n"><b>{m.mes}{m.clave && /^\d{4}-\d{2}$/.test(m.clave) ? ` ${m.clave.slice(0, 4)}` : ""}</b><small>{m.estado === "futuro" ? "Próximo · " : ""}{m.reportados ?? 0}/{m.total} reportados · {m.aprobados ?? 0} aprobados{m.total > 0 && m.esperado != null ? ` · ${m.esperado} esperados` : ""}</small></span>
                 {m.total > 0 ? <Bullet rep={rep} apr={m.pct_aprobado} esp={m.pct_esperado} nombre={m.mes} /> : <span className="b2-muted">Sin entregables</span>}
                 <span className="b2-mes-v" data-venc={venc > 0 || undefined}>{venc > 0 ? `${venc} venc.` : ""}</span>
               </button>
@@ -167,7 +178,7 @@ function PanelMeses({ filas, activo, onElegir }: { filas: PorMesRow[]; activo: s
 }
 
 /* ───────────────────────── panel de filtros ───────────────────────── */
-function PanelFiltros({ f, setF, meses, semanas, categorias, conPreaprobacion = false }: { f: Filtros; setF: (f: Filtros) => void; meses: string[]; semanas: number[]; categorias: string[]; conPreaprobacion?: boolean }) {
+function PanelFiltros({ f, setF, meses, semanas, categorias, conPreaprobacion = false }: { f: Filtros; setF: (f: Filtros) => void; meses: MesItem[]; semanas: number[]; categorias: string[]; conPreaprobacion?: boolean }) {
   return (
     <div className="b2-pop-body">
       <p className="b2-pop-t">Estado</p>
@@ -180,7 +191,7 @@ function PanelFiltros({ f, setF, meses, semanas, categorias, conPreaprobacion = 
         <label className="b2-label" htmlFor="b2-f-mes">Mes</label>
         <select id="b2-f-mes" className="b2-sel" value={f.mes} onChange={(e) => setF({ ...f, mes: e.target.value })}>
           <option value="todos">Todos los meses</option>
-          {meses.map((m) => <option key={m} value={m}>{m}</option>)}
+          {meses.map((m) => <option key={m.clave} value={m.clave}>{m.etiqueta}</option>)}
         </select>
       </div>
       <div className="b2-pop-sec">
@@ -228,13 +239,17 @@ function InspectorEntregable({ item, semanaNum, props, onClose }: { item: ItemMa
       {item.evidencia_exenta && item.justificacion_exencion && (
         <div className="b2-callout"><strong>Sin evidencia — justificación</strong><p>{item.justificacion_exencion}</p></div>
       )}
+      {/* Fase 5: una excepción autorizada con fecha fuera del semestre se muestra (no se oculta) y se explica. */}
+      {(item.ubicacion_periodo === "antes_del_periodo" || item.ubicacion_periodo === "despues_del_periodo") && (
+        <div className="b2-callout"><strong>Fecha fuera del periodo del semestre</strong><p>La fecha efectiva de este entregable queda {item.ubicacion_periodo === "antes_del_periodo" ? "antes del inicio" : "después del cierre"} del semestre{item.tiene_excepcion ? " por un ajuste individual autorizado" : ""}. Se muestra aparte en «Fuera del periodo».</p></div>
+      )}
       {item.tiene_excepcion && item.motivo_excepcion && (
         <div className="b2-callout"><strong>Ajuste individual</strong><p>{item.motivo_excepcion}</p></div>
       )}
       <Dl rows={[
         ["Fase", item.fase || "—"],
         ["Iniciativa", item.iniciativa_titulo || "Sin iniciativa"],
-        ["Semana", `S${item.semana_numero}${item.mes ? ` · ${item.mes}` : ""}`],
+        ["Semana", `S${item.semana_numero}${mesDeItem(item).clave.startsWith("etiqueta:") ? (item.mes ? ` · ${item.mes}` : "") : ` · ${mesDeItem(item).etiqueta}`}`],
         ["Inicio", item.fecha_inicio_calculada ? fechaLarga(item.fecha_inicio_calculada) : "—"],
         ["Límite", <span key="l" className={item.vencido ? "b2-txt-danger" : undefined}>{item.fecha_fin_calculada ? fechaLarga(item.fecha_fin_calculada) : "—"}</span>],
         ["Horas", `${item.horas} h`],
@@ -282,11 +297,7 @@ export function MatrizB2(props: MatrizB2Props) {
   useEffect(() => { if (!props.cargando && items.length > 0 && sel != null && !items.some((i) => i.id === sel)) setSel(null); }, [items, sel, props.cargando]);
 
   const lista = useFiltrado(items, f, semanaNum);
-  const meses = useMemo(() => {
-    const orden = new Map<string, string>();
-    for (const i of items) { const m = i.mes?.trim(); if (m && !orden.has(m)) orden.set(m, i.fecha_inicio_calculada ?? "9999"); }
-    return [...orden.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([m]) => m);
-  }, [items]);
+  const meses = useMemo(() => mesesDeItems(items), [items]);
   const semanas = useMemo(() => [...new Set(items.map((i) => i.semana_numero))].sort((a, b) => a - b), [items]);
   const categorias = useMemo(() => [...new Set(items.map((i) => i.categoria))], [items]);
   const calendario = useMemo(() => armarCalendario(semana, items.flatMap((i) => [i.fecha_inicio_calculada ?? "", i.fecha_fin_calculada ?? ""])), [semana, items]);
@@ -349,7 +360,7 @@ interface VistaProps {
   lista: ItemMatrizB2[];
   f: Filtros;
   setF: (f: Filtros) => void;
-  meses: string[];
+  meses: MesItem[];
   semanas: number[];
   categorias: string[];
   hayFiltros: boolean;
@@ -409,26 +420,29 @@ function Cronograma(p: VistaProps) {
   }, [orden, semanaNum]);
 
   const grupos = useMemo(() => {
-    const porMes = new Map<string, Map<string, ItemMatrizB2[]>>();
+    // Fase 5: grupos por mes del CALENDARIO (fecha efectiva), en orden cronológico; «Fuera del periodo» y «Sin fecha» al final.
+    const porMes = new Map<string, { info: MesItem; fases: Map<string, ItemMatrizB2[]> }>();
     for (const i of lista) {
-      const m = i.mes?.trim() || "Sin mes";
+      const info = mesDeItem(i);
       const fase = (i.fase && i.fase.trim()) || "Sin fase";
-      const fm = porMes.get(m) ?? new Map<string, ItemMatrizB2[]>();
-      fm.set(fase, [...(fm.get(fase) ?? []), i]);
-      porMes.set(m, fm);
+      const g = porMes.get(info.clave) ?? { info, fases: new Map<string, ItemMatrizB2[]>() };
+      if (info.orden < g.info.orden) g.info = info;
+      g.fases.set(fase, [...(g.fases.get(fase) ?? []), i]);
+      porMes.set(info.clave, g);
     }
-    const arr = [...porMes.entries()].map(([mes, fases]) => ({
-      mes,
+    const arr = [...porMes.values()].map(({ info, fases }) => ({
+      mes: info.clave,
+      etiqueta: info.etiqueta,
+      orden: info.orden,
       fases: [...fases.entries()].map(([fase, its]) => ({ fase, its: [...its].sort(cmp) })),
     }));
-    const ini = (g: (typeof arr)[number]) => g.fases.flatMap((x) => x.its).reduce<string | null>((a, i) => minD(a, i.fecha_inicio_calculada), null) ?? "9999";
-    return arr.sort((a, b) => ini(a).localeCompare(ini(b)));
+    return arr.sort((a, b) => a.orden.localeCompare(b.orden));
   }, [lista, cmp]);
 
   const [colapsados, setColapsados] = useState<Set<string>>(() => {
     const c = new Set<string>();
     const porMes = new Map<string, ItemMatrizB2[]>();
-    for (const i of items) porMes.set(i.mes?.trim() || "Sin mes", [...(porMes.get(i.mes?.trim() || "Sin mes") ?? []), i]);
+    for (const i of items) { const k = mesDeItem(i).clave; porMes.set(k, [...(porMes.get(k) ?? []), i]); }
     porMes.forEach((v, mes) => { if (v.every((i) => i.estado === "aprobado") && !v.some((i) => i.id === sel)) c.add(`m:${mes}`); });
     return c;
   });
@@ -438,8 +452,7 @@ function Cronograma(p: VistaProps) {
     for (const g of grupos) {
       const todos = g.fases.flatMap((x) => x.its);
       const k1 = `m:${g.mes}`;
-      const anio = todos[0]?.fecha_fin_calculada ? ` ${todos[0].fecha_fin_calculada!.slice(0, 4)}` : "";
-      out.push({ t: "g1", key: k1, label: `${g.mes}${anio}`, n: todos.length, hechos: todos.filter((i) => isDeliverableCompleted({ estado: i.estado })).length, ini: todos.reduce<string | null>((a, i) => minD(a, i.fecha_inicio_calculada), null), fin: todos.reduce<string | null>((a, i) => maxD(a, i.fecha_fin_calculada), null) });
+      out.push({ t: "g1", key: k1, label: g.etiqueta, n: todos.length, hechos: todos.filter((i) => isDeliverableCompleted({ estado: i.estado })).length, ini: todos.reduce<string | null>((a, i) => minD(a, i.fecha_inicio_calculada), null), fin: todos.reduce<string | null>((a, i) => maxD(a, i.fecha_fin_calculada), null) });
       if (!filtrando && colapsados.has(k1) && !todos.some((i) => i.id === sel)) continue;
       for (const fa of g.fases) {
         const k2 = `f:${g.mes}||${fa.fase}`;
@@ -754,6 +767,8 @@ function Lista(p: VistaProps) {
     .filter((i) => esFecha(i.fecha_inicio_calculada) && esFecha(i.fecha_fin_calculada) && dias(calendario.inicio, i.fecha_fin_calculada) >= d0 && dias(calendario.inicio, i.fecha_inicio_calculada) <= d1)
     .sort((a, b) => (a.fecha_fin_calculada ?? "").localeCompare(b.fecha_fin_calculada ?? ""));
   const sinFecha = lista.filter((i) => !esFecha(i.fecha_inicio_calculada) || !esFecha(i.fecha_fin_calculada));
+  // Fase 5: las fechas efectivas fuera del semestre (excepciones autorizadas) no caen en ninguna semana ni mes: se listan aparte.
+  const fueraPeriodo = lista.filter((i) => mesDeItem(i).clave === MES_FUERA);
   const max = modo === "semana" ? NS : mesesCal.length;
   const val = modo === "semana" ? sem : mes + 1;
   const poner = (n: number) => (modo === "semana" ? setSem(Math.min(max, Math.max(1, n))) : setMes(Math.min(max, Math.max(1, n)) - 1));
@@ -825,6 +840,29 @@ function Lista(p: VistaProps) {
           );
         })}
       </ul>
+      {fueraPeriodo.length > 0 && (
+        <section aria-label="Fuera del periodo" data-testid="ml-fuera-periodo">
+          <p className="b2-mx-s" style={{ padding: "8px 4px 4px" }}><strong>Fuera del periodo</strong> · fecha efectiva fuera de las fechas del semestre (ajuste individual)</p>
+          <ul className="b2-ml-list">
+            {fueraPeriodo.map((i) => {
+              const k = kindDe(i);
+              return (
+                <li key={i.id}>
+                  <button type="button" className="b2-ml-i" data-sel={sel === i.id || undefined} onClick={() => onSel(i.id)}>
+                    <span className="b2-ml-ic"><EstadoIcon kind={KIND_DE[k]} size={18} /></span>
+                    <span className="b2-ml-t">
+                      <span className="b2-ml-n">{i.entregable}</span>
+                      <span className="b2-ml-e"><Estado kind={KIND_DE[k]} label={etiquetaDe(k, i)} />{i.tiene_excepcion && <span className="b2-venc-tag" style={{ background: "var(--c-select)", color: "var(--c-primary)" }}>Ajuste individual</span>}</span>
+                      <span className="b2-ml-m">{etiquetaNumero(i)} · {i.iniciativa_titulo || i.fase}</span>
+                    </span>
+                    <span className="b2-ml-f"><span className="b2-ml-fl">Límite</span>{i.fecha_fin_calculada ? fechaLarga(i.fecha_fin_calculada) : "—"}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
       {sinFecha.length > 0 && <p className="b2-mx-s" style={{ padding: "0 4px" }}>{sinFecha.length} {sinFecha.length === 1 ? "entregable sin fechas no aparece" : "entregables sin fechas no aparecen"} en la lista por periodo.</p>}
     </div>
   );
