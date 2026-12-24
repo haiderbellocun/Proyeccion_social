@@ -15,6 +15,7 @@ import { baseDevPermitida, devLoginStatus } from "./config/devLogin.js";
 import { DEMO_DB, demoAbierto, demoPruebas, demoPublico, demoStatus, resumenIp } from "./config/demo.js";
 import { requireAuth, requireRole } from "./middleware/auth.js";
 import { ROLES_ADMINISTRATIVOS, guardiaAdmin } from "./services/permisos.js";
+import { informarEstadoFlujo } from "./services/flujoPreaprobacion.js";
 import responsablesRouter from "./routes/responsables.js";
 import {
   emailConfiguration,
@@ -203,6 +204,8 @@ if (process.env.PROYSOCIAL_DEV_TEST === "1") {
 const server = app.listen(port, "0.0.0.0", () => {
   console.log(`ProySocial escuchando en el puerto ${port}`);
   startEmailWorker();
+  // Fase 4B: si se solicitó el flujo de preaprobación sobre un esquema incompatible, se rechaza la activación de forma explícita.
+  informarEstadoFlujo(pool).catch((e) => console.error("No se pudo comprobar el flujo de preaprobación:", e?.message));
 });
 
 async function shutdown(signal) {

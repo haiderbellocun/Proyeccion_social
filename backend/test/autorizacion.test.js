@@ -72,8 +72,17 @@ test("rutas: el ajuste individual exige fechas.modificar; restablecer, plantilla
     ["PUT", "/grupos-matriz/3"], ["PUT", "/docentes/5/grupo-matriz"], ["PUT", "/usuarios/5"], ["DELETE", "/proyectos/5"], ["PUT", "/docentes/5/plantillas/9/excepcion/extra"]]) {
     assert.equal(permisoDeRuta(m, r), "sistema.administrar", `${m} ${r}`);
   }
-  assert.equal(permisoDeRuta("PUT", "/reportes-revision/5"), "revision.decidir");
+  // Fase 4B (cambio intencional): la decisión definitiva se guarda con revision.observar —la capacidad que tiene todo perfil que decide en
+  // ambos flujos— y el manejador exige además revision.decidir (flujo apagado) o revision.aprobar (activo). Con el flujo apagado sigue
+  // siendo SOLO del administrador técnico: se comprueba rol por rol.
+  assert.equal(permisoDeRuta("PUT", "/reportes-revision/5"), "revision.observar");
+  for (const rol of ["coordinacion", "gestor", "analista", "pasante", "docente"]) {
+    assert.equal(puede(rol, permisoDeRuta("PUT", "/reportes-revision/5")), false, rol);
+    assert.equal(puede(rol, "revision.decidir"), false, rol);
+  }
+  assert.equal(puede("admin", "revision.observar") && puede("admin", "revision.decidir"), true);
   assert.equal(permisoDeRuta("POST", "/reportes-revision/5/reabrir"), "revision.decidir");
+  assert.equal(permisoDeRuta("POST", "/reportes-revision/5/preaprobar"), "revision.preliminar");
   // No hay endpoints de exportación: cualquiera futuro cae en denegación por defecto hasta declararse.
   assert.equal(permisoDeRuta("GET", "/exportaciones/seguimiento.csv"), "sistema.administrar");
 });

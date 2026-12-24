@@ -4,7 +4,7 @@
 |---|---|
 | Diagnóstico | 22-dic-2026, sobre `integracion-bloque1-main` (HEAD `5502be8`) |
 | Rama de trabajo | `feat/ajustes-proysocial-diciembre-2026` (creada desde `integracion-bloque1-main` el 22-dic-2026) |
-| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4 (preaprobación) PARCIAL: diseño y máquina de transiciones pura, sin conectar; persistencia bloqueada por la migración `fase31` pendiente de autorización** · REQ-05 parcial; REQ-06 diseñado; demás REQ sin implementar |
+| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) implementada y probada en local, sin commit; flujo APAGADO por omisión** · REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
 | Alcance | Código y pruebas locales. Sin despliegue, sin GCP, sin Cloud SQL, sin bases remotas, sin datos reales |
 
 > **Fuente de los requerimientos.** REQ-01…REQ-09 provienen del resumen de requerimientos socializados el martes 15 de diciembre de 2026, suministrado por el responsable del proyecto. **No es un acta formal firmada**: cualquier criterio marcado «por confirmar» debe ratificarse antes de implementarse.
@@ -15,7 +15,7 @@
 
 | Elemento | Estado |
 |---|---|
-| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4: cambios locales sin commit |
+| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: cambios locales sin commit |
 | Rama base | `integracion-bloque1-main` (`5502be8`), sincronizada con `origin` |
 | Stash | `stash@{0}` propuesta QA con invitaciones (descartada el 2-dic), intacta |
 | `gateway/` | **Excluida localmente** con `.git/info/exclude` (no con `.gitignore`, que es versionado). Ver 1.1 |
@@ -333,7 +333,8 @@ Criterios comunes a todos:
 | Aceptación | El pasante solo preaprueba u observa preliminarmente dentro de su alcance; el analista aprueba u observa definitivamente; la historia registra ambos actos; el semáforo usa solo aprobaciones definitivas |
 | Pruebas | Migración en base desechable (aplicar/repetir/revertir), integración de transiciones válidas e inválidas por rol, históricos protegidos, E2E `revision`, API institucional |
 | Fase | 3A |
-| Avance (22-dic, fase 4 parcial) | Auditoría y diseño en `docs/FLUJO_PREAPROBACION.md` (opción recomendada: preaprobación en la misma fila, ligada a `num_envios`, sin nuevo valor de `estado_revision`). Implementadas `clasificarRevision`, `transicionRevision`, `transicionReaperturaRevision` y `etiquetaRevisionDocente` (puras, sin conectar) con 7 pruebas. **Bloqueado:** migración `fase31_revision_preliminar.sql` propuesta, no creada, pendiente de autorización |
+| Avance (22-dic, fase 4B) | **Implementado:** `fase31_revision_preliminar.sql` (aditiva, compuerta `PROYSOCIAL_APLICAR_FASE31`, solo aplicada en bases desechables), bandera `PROYSOCIAL_FLUJO_PREAPROBACION` (apagada; activación rechazada con 503 si el esquema no es compatible), decisiones transaccionales con auditoría, separación de funciones, colas en `ReportReview`, estado derivado para el docente, conteos internos de indicadores, API institucional sin cambios. Pruebas: unidad 8/8, integración 14/14 (+ compatibilidad sin fase31), E2E 37/37. Ver `docs/FLUJO_PREAPROBACION.md` §4–§15 |
+| Avance (22-dic, fase 4A) | Auditoría y diseño en `docs/FLUJO_PREAPROBACION.md` (opción recomendada: preaprobación en la misma fila, ligada a `num_envios`, sin nuevo valor de `estado_revision`). Implementadas `clasificarRevision`, `transicionRevision`, `transicionReaperturaRevision` y `etiquetaRevisionDocente` (puras, sin conectar) con 7 pruebas. **Bloqueado:** migración `fase31_revision_preliminar.sql` propuesta, no creada, pendiente de autorización |
 
 #### REQ-07 · Migración de la base real de docentes con escuela y programa
 

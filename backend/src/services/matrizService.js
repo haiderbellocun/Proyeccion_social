@@ -6,6 +6,7 @@
 //  - Cargadores (loadMatrixItems / loadMatrixForDocentes): leen la matriz con el
 //    calendario real del semestre (tabla `semestres`); nunca se asume una fecha.
 import { pool } from "../db.js";
+import { flujosActivos } from "./flujoPreaprobacion.js";
 import {
   ZONA_HORARIA, SEMAFORO_UMBRALES, round1, pctONull, contarClasificaciones, indicadoresDesdeConteos, semaforoCumplimiento, semaforoHistorico,
   aplicabilidadDe,
@@ -248,6 +249,11 @@ export function clasificarItem(item, hoy) {
     exigible: esExigible(item, hoy),
     entrega_tardia: Boolean(fechaPrimerEnvio && item.fecha_fin && fechaPrimerEnvio > item.fecha_fin),
     requiere_accion_docente: estado === "no_iniciado" || estado === "borrador" || estado === "observado",
+    // Fase 4B: solo si el ítem se cargó con el flujo de preaprobación ACTIVO (preaprobado_envio definido, aunque sea null). Un preaprobado
+    // SIGUE siendo «enviado»: reportado, no aprobado, no vencido; no cambia ninguna fórmula. Con el flujo apagado la clave no existe.
+    ...(item.preaprobado_envio !== undefined
+      ? { preaprobado: clasificarRevision(estado, { preaprobadoEnvio: item.preaprobado_envio, envioActual: item.num_envios }) === "preaprobado" }
+      : {}),
   };
 }
 
@@ -317,10 +323,15 @@ export function metricasConNulos(items, hoy = hoyBogota(), contexto = null) {
 
 /** Conteos sumables de una métrica (para consolidar sin promediar porcentajes). */
 export function conteosDe(m) {
+  const i = m.indicadores;
   return {
     programados: m.total, exigibles: m.exigibles, aprobados: m.aprobados, exigibles_aprobados: m.exigibles_aprobados, reportados: m.reportados,
     exigibles_reportados: m.exigibles_reportados, en_revision: m.enviados_pendientes_revision, observados: m.observados, borradores: m.borradores,
     no_iniciados: m.no_iniciados, pendientes: m.pendientes, vencidos: m.vencidos,
+    // Fase 4B: conteos de revisión solo si la métrica se calculó con el flujo activo (si no, no existen y el consolidado los deja en null).
+    ...(i?.pendientes_revision_preliminar != null
+      ? { preaprobados: i.preaprobados, pendientes_revision_preliminar: i.pendientes_revision_preliminar, pendientes_revision_definitiva: i.pendientes_revision_definitiva }
+      : {}),
   };
 }
 
@@ -720,7 +731,8 @@ export function transicionReapertura(estadoActual, { motivo = "", destino = "env
 // ─────────── Fase 4 · Revisión preliminar (DISEÑO, sin conectar: la persistencia requiere migración autorizada) ───────────
 // Ver docs/FLUJO_PREAPROBACION.md. «preaprobado» NO es un valor nuevo de estado_revision: es la clasificación de un entregable
 // 'enviado' cuya revisión preliminar corresponde al envío vigente (misma fila, misma fuente de verdad). Un reenvío incrementa
-// num_envios y la invalida sin borrar el historial. Ninguna ruta usa todavía estas funciones.
+// num_envios y la invalida sin borrar el historial. Fase 4B: las usa decidirRevisionConFlujo (entregableWorkflowService) solo
+// con el flujo de preaprobación ACTIVO; con el flujo apagado transicionRevision delega en transicionAdmin.
 
 /** Clasificación de revisión: 'preaprobado' solo si la revisión preliminar es del envío vigente. */
 export function clasificarRevision(estado, { preaprobadoEnvio = null, envioActual = null } = {}) {
@@ -973,8 +985,17 @@ const SQL_MATRIZ = `
     AND ($4::int[] IS NULL OR u.id = ANY($4::int[]))
 `;
 
+/** Fase 4B · Misma consulta + metadatos de revisión preliminar (solo con el flujo activo, que exige fase31). */
+const SQL_MATRIZ_REVISION = (() => {
+  const a = "pe.transversal AS report_transversal";
+  const b = "e.descripcion_reporte, e.horas, e.transversal,";
+  if (SQL_MATRIZ.split(a).length !== 2 || SQL_MATRIZ.split(b).length !== 2) throw new Error("SQL_MATRIZ cambió: revisar SQL_MATRIZ_REVISION");
+  return SQL_MATRIZ.replace(a, `${a}, pe.preaprobado_envio, pe.preaprobado_en`).replace(b, `${b} e.preaprobado_envio, e.preaprobado_en,`);
+})();
+
 /** Ítems de matriz ya clasificados. */
 export function mapMatrixRows(rows, initiatives, mapCategorySlug = categoriaSlug, { hoy = hoyBogota() } = {}) {
+  // Fase 4B: la fila trae preaprobado_envio/preaprobado_en solo si se cargó con el flujo activo (SQL_MATRIZ_REVISION).
   const items = (rows || []).map((row) => {
     const initiative = inferInitiative(row, initiatives);
     const item = {
@@ -1017,6 +1038,7 @@ export function mapMatrixRows(rows, initiatives, mapCategorySlug = categoriaSlug
       motivo_excepcion: row.exception_reason || null,
       proyecto_override_id: row.override_project_id != null ? Number(row.override_project_id) : null,
     };
+    const conRevision = Object.prototype.hasOwnProperty.call(row, "preaprobado_envio");
     item.fecha_fin = item.fecha_fin_calculada;
     item.clasificacion = clasificarItem(
       {
@@ -1029,9 +1051,15 @@ export function mapMatrixRows(rows, initiatives, mapCategorySlug = categoriaSlug
         evidencia_exenta: item.evidencia_exenta,
         fecha_fin: item.fecha_fin,
         fecha_primer_envio: item.fecha_primer_envio,
+        ...(conRevision ? { preaprobado_envio: row.preaprobado_envio, num_envios: item.num_envios } : {}),
       },
       hoy
     );
+    // Estado operativo para la interfaz (derivado; nunca persistido). Sin la identidad de quien preaprobó.
+    if (conRevision) {
+      item.preaprobado = item.clasificacion.preaprobado === true;
+      item.preaprobado_en = item.preaprobado ? toTimestampISO(row.preaprobado_en) : null;
+    }
     return item;
   });
   // Orden de la matriz: fecha de inicio, fecha límite, número.
@@ -1073,6 +1101,8 @@ export function itemParaApi(item) {
     url_evidencia: evidencias[0] || null,
     evidencias,
     fecha_primer_envio: item.fecha_primer_envio ? fechaBogota(item.fecha_primer_envio) : null,
+    // Fase 4B: fecha (Bogotá) de la preaprobación vigente; solo existe con el flujo activo.
+    ...(item.preaprobado !== undefined ? { preaprobado_en: item.preaprobado_en ? fechaBogota(item.preaprobado_en) : null } : {}),
   };
 }
 
@@ -1084,13 +1114,16 @@ export function itemParaApi(item) {
  * `docenteIds` (opcional, aditivo): limita la carga a un LOTE de docentes en una sola consulta (paginación por lotes de la API institucional,
  * sin N+1). Sin él, el comportamiento es idéntico al anterior. Un arreglo vacío no carga nada.
  */
-export async function loadMatrixForDocentes(db, { docenteId = null, semestre = null, grupoId = null, docenteIds = null, hoy = hoyBogota() } = {}) {
+export async function loadMatrixForDocentes(db, { docenteId = null, semestre = null, grupoId = null, docenteIds = null, hoy = hoyBogota(), preaprobacion = undefined } = {}) {
+  // Fase 4B: con el flujo de preaprobación ACTIVO se leen además las columnas de fase31; apagado (o `preaprobacion: false`, que usa el
+  // adaptador de la API institucional) la consulta es exactamente la anterior.
+  const conRevision = preaprobacion ?? (await flujosActivos(db)).preaprobacion;
   let ids = null;
   if (docenteIds != null) {
     ids = [...new Set([...docenteIds].map(Number).filter((n) => Number.isInteger(n) && n > 0))];
     if (ids.length === 0) return [];
   }
-  const { rows } = await db.query(SQL_MATRIZ, [docenteId, semestre, grupoId, ids]);
+  const { rows } = await db.query(conRevision ? SQL_MATRIZ_REVISION : SQL_MATRIZ, [docenteId, semestre, grupoId, ids]);
   const porDocente = new Map();
   for (const r of rows) {
     let entry = porDocente.get(r.docente_id);

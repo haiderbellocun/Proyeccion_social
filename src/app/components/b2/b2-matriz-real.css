@@ -32,6 +32,8 @@
 .b2-venc-tag { margin-left: 6px; padding: 0 6px; border-radius: 3px; background: var(--c-danger-soft); color: var(--c-danger); font-size: 10.5px; font-weight: 800; line-height: 16px; flex: none; }
 .b2-bar[data-k="aprobado"] { background: var(--c-bar); }
 .b2-bar[data-k="revision"] { background: var(--c-primary); }
+/* Fase 4B: preaprobado = textura rayada (revisión preliminar hecha, falta la definitiva); nunca el relleno sólido del aprobado. */
+.b2-bar[data-k="preaprobado"] { background: repeating-linear-gradient(135deg, var(--c-primary) 0 4px, color-mix(in srgb, var(--c-primary) 45%, var(--c-surface)) 4px 7px); }
 .b2-bar[data-k="observado"] { background: color-mix(in srgb, var(--c-primary) 30%, var(--c-surface)); box-shadow: inset 0 0 0 1.5px var(--c-primary); }
 .b2-bar[data-k="borrador"] { background: color-mix(in srgb, var(--c-primary) 14%, var(--c-surface)); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c-primary) 55%, transparent); }
 .b2-bar[data-k="encurso"] { background: color-mix(in srgb, var(--c-bar) 30%, var(--c-surface)); box-shadow: inset 0 0 0 1.5px var(--c-primary); }

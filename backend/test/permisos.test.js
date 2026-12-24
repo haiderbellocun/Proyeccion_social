@@ -29,7 +29,8 @@ test("mapa de endpoints: lo no declarado queda para el administrador técnico (d
   assert.equal(permisoDeRuta("GET", "/seguimiento"), "seguimiento.consultar");
   assert.equal(permisoDeRuta("GET", "/seguimiento/docentes/12"), "seguimiento.consultar");
   assert.equal(permisoDeRuta("HEAD", "/seguimiento"), "seguimiento.consultar");
-  assert.equal(permisoDeRuta("PUT", "/reportes-revision/5"), "revision.decidir");
+  // Fase 4B (cambio intencional): ver autorizacion.test.js; con el flujo apagado solo el admin tiene revision.observar.
+  assert.equal(permisoDeRuta("PUT", "/reportes-revision/5"), "revision.observar");
   assert.equal(permisoDeRuta("PUT", "/responsables/asignaciones"), "responsables.asignar");
   assert.equal(permisoDeRuta("GET", "/responsables/historial"), "responsables.consultar");
   // Escrituras y endpoints no listados.

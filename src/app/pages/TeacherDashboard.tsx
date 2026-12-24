@@ -20,9 +20,9 @@ type DashboardStats = { total: number; completed: number; pct: number; expectedP
 type StatsByMonth = { month: string; total: number; done: number; aprobados?: number; pct: number; pct_aprobado?: number; expectedPct: number; active: boolean };
 /** Fase 2: en semanas futuras `pct` y `pct_aprobado` son null (no se conocen); la gráfica deja el hueco en lugar de dibujar 0 %. */
 type StatsByWeek = { semana: number; total: number; done: number; pct: number | null; pct_aprobado?: number | null; expectedPct: number | null };
-type UpcomingItem = { id: number; entregable_id?: number | null; iniciativa: string; entregable: string; fechaInicio: string | null; fechaFin: string | null; semana: number; estado?: EstadoEntregable; vencido?: boolean; comentario_revision?: string | null };
+type UpcomingItem = { id: number; entregable_id?: number | null; iniciativa: string; entregable: string; fechaInicio: string | null; fechaFin: string | null; semana: number; estado?: EstadoEntregable; vencido?: boolean; comentario_revision?: string | null; preaprobado?: boolean };
 type Conteos = { pendientes: number; observados: number; vencidos: number; en_revision: number };
-type ActivityRow = { id: number; entregableId: number | null; category: string; deliverable: string; initiative: string; initiativeType: string; startDate: string | null; deadline: string | null; status: string; statusLabel: string; estado?: EstadoEntregable; vencido?: boolean };
+type ActivityRow = { id: number; entregableId: number | null; category: string; deliverable: string; initiative: string; initiativeType: string; startDate: string | null; deadline: string | null; status: string; statusLabel: string; estado?: EstadoEntregable; vencido?: boolean; preaprobado?: boolean };
 
 const EMPTY_STATS: DashboardStats = { total: 0, completed: 0, pct: 0, expectedPct: 0, compliancePct: null, due: 0, gap: 0 };
 type Filtro = "todos" | "pendientes" | "observados" | "vencidos" | "aprobados";
@@ -191,7 +191,7 @@ export default function TeacherDashboard() {
                             <span className="b2-tt" title={d.entregable}>{d.entregable}</span>
                             <span className="b2-sub">{d.iniciativa} · {fecha(d.fechaInicio)} – {fecha(d.fechaFin)}</span>
                           </span>
-                          <EstadoDeEntregable estado={d.estado} vencido={d.vencido} />
+                          <EstadoDeEntregable estado={d.estado} vencido={d.vencido} preaprobado={d.preaprobado} />
                         </button>
                       </li>
                     ))}
@@ -285,7 +285,7 @@ export default function TeacherDashboard() {
                       <td className="b2-ent"><span title={row.deliverable}>{row.deliverable}</span><span className="b2-sub" style={{ textTransform: "capitalize" }}>{row.category.replaceAll("_", " ")}</span></td>
                       <td className="b2-ent b2-c-hide"><span title={row.initiative}>{row.initiative}</span><span className="b2-sub" style={{ textTransform: "capitalize" }}>{row.initiativeType}</span></td>
                       <td className="b2-nw">{fecha(row.startDate)} → {fecha(row.deadline)}</td>
-                      <td className="b2-nw"><EstadoDeEntregable estado={row.estado} vencido={row.vencido} /></td>
+                      <td className="b2-nw"><EstadoDeEntregable estado={row.estado} vencido={row.vencido} preaprobado={row.preaprobado} /></td>
                       <td className="b2-nw" style={{ textAlign: "right" }}><button type="button" className={`b2-btn b2-btn-sm${row.estado === "observado" ? " b2-btn-primary" : ""}`} onClick={() => navigate(`/docente/matriz?plantilla=${row.id}`)}>{accionFila(row)} <IChevR width={12} height={12} /></button></td>
                     </tr>
                   ))}

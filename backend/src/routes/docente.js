@@ -21,6 +21,7 @@ import { cteEntregablesDelSemestre } from "../services/semestreAlcance.js";
 import { aplicarAccionDocente, registrarDesdeMatriz } from "../services/entregableWorkflowService.js";
 import { armarCentroEvidencias, evidenciasDeEntregables, historialDeEntregable, iniciativasDeEntregables } from "../services/evidenciaService.js";
 import { markNotificationsAsRead } from "../services/notificationService.js";
+import { flujosActivos } from "../services/flujoPreaprobacion.js";
 
 const router = express.Router();
 
@@ -230,6 +231,8 @@ router.get("/:id/dashboard-stats", async (req, res) => {
       estado: item.clasificacion.estado,
       vencido: item.clasificacion.vencido,
       comentario_revision: item.comentario_revision,
+      // Fase 4B: solo con el flujo de preaprobación activo (estado operativo derivado).
+      ...(item.clasificacion.preaprobado !== undefined ? { preaprobado: item.clasificacion.preaprobado } : {}),
     });
 
     const STATUS = { aprobado: ["approved", "Aprobado"], enviado: ["review", "En revisión"], observado: ["delayed", "Con observaciones"] };
@@ -249,6 +252,7 @@ router.get("/:id/dashboard-stats", async (req, res) => {
         statusLabel,
         estado: k.estado,
         vencido: k.vencido,
+        ...(k.preaprobado !== undefined ? { preaprobado: k.preaprobado } : {}),
       };
     });
 
@@ -428,6 +432,27 @@ router.get("/:id/notificaciones", async (req, res) => {
       return res.status(404).json({ error: "Docente no encontrado" });
     }
 
+    // Fase 4B: con el flujo ACTIVO se deriva también «preaprobado» (clave única por envío: sin duplicados por reintentos ni concurrencia).
+    // Con el flujo apagado la consulta es la anterior y no toca columnas de fase31.
+    const flujoActivo = (await flujosActivos(pool)).preaprobacion;
+    const ramaPreaprobado = flujoActivo
+      ? `
+        UNION ALL
+
+        SELECT
+          'preaprobado'::text AS tipo,
+          pe.id::bigint AS referencia_id,
+          CONCAT('Reporte preaprobado (revisión preliminar; aún falta la revisión definitiva): ', COALESCE(pe.actividad_reportada, pe.descripcion)) AS mensaje,
+          pe.preaprobado_en AS fecha,
+          CONCAT('preaprobado:', pe.id, ':', pe.preaprobado_envio) AS clave,
+          CONCAT('/docente/historial?reporte=', pe.id) AS destino
+        FROM proyecto_entregables pe
+        JOIN proyecto_semanas ps ON ps.id = pe.proyecto_semana_id
+        JOIN proyectos p ON p.id = ps.proyecto_id
+        WHERE COALESCE(pe.docente_id, p.docente_responsable_id) = $1
+          AND COALESCE(pe.estado_revision, 'enviado') = 'enviado'
+          AND pe.preaprobado_envio = COALESCE(pe.num_envios, 0)`
+      : "";
     const result = await pool.query(
       `
       WITH origen AS (
@@ -493,6 +518,7 @@ router.get("/:id/notificaciones", async (req, res) => {
         WHERE COALESCE(pe.docente_id, p.docente_responsable_id) = $1
           AND pe.estado_revision = 'aprobado'
           AND pe.revisado_en >= (((NOW() AT TIME ZONE 'America/Bogota')::date - 7)::timestamp AT TIME ZONE 'America/Bogota')
+        ${ramaPreaprobado}
 
         UNION ALL
 
@@ -814,7 +840,8 @@ router.get("/entregables/:entregableId/historial", async (req, res) => {
   const entregableId = Number(req.params.entregableId);
   if (!entregableId) return res.status(400).json({ error: "id de entregable inválido" });
   try {
-    res.json(await historialDeEntregable(pool, entregableId));
+    // Fase 4B: el docente no ve quién hizo la revisión preliminar (por omisión; decisión pendiente de ratificación).
+    res.json(await historialDeEntregable(pool, entregableId, { ocultarRevisorPreliminar: req.user?.rol === "docente" }));
   } catch (error) {
     responderError(res, error, "Error en GET /docente/entregables/:entregableId/historial");
   }

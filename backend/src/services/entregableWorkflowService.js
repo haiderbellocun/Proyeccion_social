@@ -13,8 +13,12 @@ import {
   transicionDocente,
   transicionReapertura,
   validarEnvio,
+  clasificarRevision,
+  transicionRevision,
 } from "./matrizService.js";
 import { analizarEnlace, instantanea, instantaneaDeEntregable, sincronizarEvidencias } from "./evidenciaService.js";
+import { ROLES_CON_ALCANCE, puede, relacionDeRecurso, semestreActivo, tieneAlcanceGlobal } from "./permisos.js";
+import { auditar } from "./usuariosService.js";
 
 const ES_DUENO = (alias = "p", docente = "$1") => `(
   ${alias}.docente_responsable_id = ${docente}
@@ -183,8 +187,11 @@ async function accionDocenteTx(client, { docenteId, actorId = docenteId, entrega
     params.push(entregableId);
     await client.query(`UPDATE proyecto_entregables SET ${set.join(", ")} WHERE id = $${params.length}`, params);
   }
+  // Fase 4B: ¿el envío vigente está preaprobado? (columna presente solo con fase31; fila = e.*).
+  const preVigente = fila.preaprobado_envio != null && Number(fila.preaprobado_envio) === Number(fila.num_envios || 0) && estadoActual === "enviado";
   // Evidencias por enlace (versiones): se alinean con los enlaces vigentes; al enviar se asocian a la ronda de envío.
   let vigentes = null;
+  let evidenciaEditada = false;
   if (accion === "retirar" && !tieneUrls) {
     vigentes = await instantaneaDeEntregable(client, entregableId);
   } else {
@@ -198,8 +205,21 @@ async function accionDocenteTx(client, { docenteId, actorId = docenteId, entrega
       envioNumero: enviaAhora ? Number(fila.num_envios || 0) + 1 : null,
     });
     vigentes = instantanea(sync.vigentes);
+    evidenciaEditada = sync.nuevas > 0 || sync.cerradas > 0;
+  }
+  if (preVigente && !t.evento && evidenciaEditada) {
+    // Fase 4B: el docente cambió la evidencia de un envío YA preaprobado sin reenviarlo (enviar sobre «enviado» no incrementa el envío).
+    // La preaprobación deja de valer: se anula la marca (vuelve a la revisión preliminar) y queda constancia en el historial; la revisión
+    // preliminar original sigue en entregable_eventos y auditoria_eventos. Una aprobación con la revisión anterior queda bloqueada.
+    await client.query(`UPDATE proyecto_entregables SET preaprobado_por = NULL, preaprobado_en = NULL, preaprobado_envio = NULL WHERE id = $1`, [entregableId]);
+    await registrarEvento(client, {
+      entregableId, docenteId, plantillaId: fila.plantilla_id, tipo: "edicion_evidencia", anterior: estadoActual, nuevo: estadoActual, actorId,
+      detalle: { envio_numero: Number(fila.num_envios || 0), evidencias: vigentes, preaprobacion_invalidada: { envio: Number(fila.preaprobado_envio) } },
+    });
   }
   if (t.evento) {
+    // Fase 4B: si el envío vigente estaba preaprobado, el retiro, la edición o el nuevo envío lo invalidan (deriva de num_envios y del
+    // estado). Se deja constancia en el historial; la marca anterior no se borra.
     await registrarEvento(client, {
       entregableId,
       docenteId,
@@ -208,7 +228,11 @@ async function accionDocenteTx(client, { docenteId, actorId = docenteId, entrega
       anterior: estadoActual,
       nuevo: t.estado,
       actorId,
-      detalle: { envio_numero: accion === "enviar" ? Number(fila.num_envios || 0) + 1 : Number(fila.num_envios || 0), evidencias: vigentes },
+      detalle: {
+        envio_numero: accion === "enviar" ? Number(fila.num_envios || 0) + 1 : Number(fila.num_envios || 0),
+        evidencias: vigentes,
+        ...(preVigente ? { preaprobacion_invalidada: { envio: Number(fila.preaprobado_envio) } } : {}),
+      },
     });
   }
   return { id: Number(entregableId), estado: t.estado, estado_anterior: estadoActual, sin_cambios: Boolean(t.sinCambios) };
@@ -338,7 +362,7 @@ export function aplicarRevisionAdmin(pool, { entregableId, estadoNuevo, comentar
 }
 
 /** Procedimiento controlado para devolver un aprobado a revisión (administrador identificado + motivo). */
-export function reabrirEntregable(pool, { entregableId, actorId, motivo, destino = "enviado" }) {
+export function reabrirEntregable(pool, { entregableId, actorId, motivo, destino = "enviado", limpiarPreliminar = false, auditarFlujo = false, correlacion = null }) {
   return conTransaccion(pool, async (client) => {
     const admin = await client.query(`SELECT 1 FROM usuarios WHERE id = $1 AND rol = 'admin' AND estado = 'activo'`, [actorId]);
     if (admin.rowCount === 0) throw new ErrorNegocio(403, "SOLO_ADMIN", "Solo un administrador puede reabrir un entregable aprobado");
@@ -348,18 +372,158 @@ export function reabrirEntregable(pool, { entregableId, actorId, motivo, destino
     const estadoActual = estadoDeFila(fila);
     const t = transicionReapertura(estadoActual, { motivo, destino });
     if (!t.ok) throw new ErrorNegocio(409, t.codigo, t.error);
+    // Fase 4B: una reapertura vuelve a exigir revisión preliminar del mismo envío: la marca vigente se limpia (si fase31 existe), con el
+    // flujo activo o apagado, para que una reactivación no reutilice una preaprobación anterior. El historial la conserva.
+    const limpiar = limpiarPreliminar && fila.preaprobado_envio != null;
     await client.query(
       `UPDATE proyecto_entregables
        SET estado_revision = $1, aprobado_en = NULL, revisado_en = NOW(), comentario_revision = $2
+           ${limpiar ? ", preaprobado_por = NULL, preaprobado_en = NULL, preaprobado_envio = NULL" : ""}
        WHERE id = $3`,
       [t.estado, destino === "observado" ? String(motivo).trim() : null, entregableId]
     );
+    const vigentes = await instantaneaDeEntregable(client, entregableId);
     await registrarEvento(client, {
       entregableId, docenteId: fila.docente_id, plantillaId: fila.plantilla_id,
       tipo: t.evento, anterior: estadoActual, nuevo: t.estado, actorId, comentario: String(motivo).trim(),
-      detalle: { envio_numero: Number(fila.num_envios || 0), evidencias: await instantaneaDeEntregable(client, entregableId) },
+      detalle: {
+        envio_numero: Number(fila.num_envios || 0),
+        evidencias: vigentes,
+        ...(limpiar ? { preaprobacion_invalidada: { envio: Number(fila.preaprobado_envio) } } : {}),
+      },
     });
+    if (auditarFlujo) {
+      const rel = await relacionDeRecurso(client, "entregable", entregableId);
+      await auditar(client, {
+        actorId, accion: "revision.reabrir", entidad: "proyecto_entregable", entidadId: entregableId,
+        detalle: {
+          rol: "admin", docente_id: fila.docente_id ?? rel.docentes[0] ?? null, semestre: rel.semestre, plantilla_id: fila.plantilla_id,
+          entregable_id: Number(entregableId), envio_numero: Number(fila.num_envios || 0), evidencias_ids: vigentes.map((v) => v.id),
+          estado_anterior: estadoActual, estado_nuevo: t.estado, tipo_revision: "reapertura", motivo: String(motivo).trim(),
+          preaprobacion_invalidada: limpiar ? Number(fila.preaprobado_envio) : null, correlacion,
+        },
+      });
+    }
     return { ok: true, estado: t.estado };
+  });
+}
+
+// ───────── Fase 4B · Decisiones con el flujo de preaprobación ACTIVO ─────────
+const PERMISO_DE_DECISION = Object.freeze({ preaprobar: "revision.preliminar", aprobar: "revision.aprobar", observar: "revision.observar" });
+const FLUJO_ACTIVO = Object.freeze({ preaprobacion: true });
+const noEncontrado = () => new ErrorNegocio(404, "NO_ENCONTRADO", "Reporte no encontrado");
+
+/**
+ * Preaprobar, aprobar u observar con el flujo de preaprobación ACTIVO (quien llama comprobó exigirFlujoCoherente). Una transacción.
+ * ORDEN GLOBAL DE BLOQUEOS: usuarios → proyecto_entregables → docente_responsables, el mismo que ya usan el envío del docente
+ * (registrarDesdeMatriz: docente FOR UPDATE → entregable FOR UPDATE) y la asignación/revocación de responsables (docente FOR UPDATE →
+ * docente_responsables). Con el orden inverso, un reenvío simultáneo con una decisión se interbloquearía (40P01).
+ *   1. resuelve sin bloquear a qué docente(s) y semestre pertenece el entregable;
+ *   2. bloquea FOR SHARE las filas del ACTOR y del/los DOCENTE(S), ordenadas por id: el actor debe estar activo y tener el permiso efectivo
+ *      de su rol ACTUAL (no el del token); una revocación concurrente espera a que esta decisión termine, o esta decisión la ve confirmada;
+ *   3. bloquea el entregable FOR UPDATE (serializa revisores simultáneos, reenvíos y ediciones) y comprueba que su docente no cambió;
+ *   4. perfiles con alcance: semestre activo y asignación VIGENTE del tipo de su rol;
+ *   5. estado vigente y versión: el cliente envía el envio_numero (y opcionalmente las evidencias) que tenía a la vista → 409 si cambió;
+ *   6. separación de funciones: quien preaprobó el envío no lo aprueba (por id de usuario: vale aunque haya cambiado de rol);
+ *   7. transición + entregable_eventos + auditoria_eventos en la MISMA transacción (si la auditoría falla, se revierte todo).
+ * Repetir una decisión idéntica no escribe nada (sin_cambios): sin eventos, auditorías ni avisos duplicados.
+ */
+export function decidirRevisionConFlujo(pool, { entregableId, accion, comentario = "", motivo = null, envioNumero = null, evidenciasIds = null, evidenciasAfectadas = [], actorId, correlacion = null }) {
+  return conTransaccion(pool, async (client) => {
+    const permiso = PERMISO_DE_DECISION[accion];
+    if (!permiso) throw new ErrorNegocio(400, "ACCION_INVALIDA", `Acción no soportada: ${accion}`);
+    const rel = await relacionDeRecurso(client, "entregable", entregableId);
+    if (!rel.existe) throw noEncontrado();
+    const bloqueados = [...new Set([Number(actorId), ...rel.docentes.map(Number)])].filter((n) => Number.isInteger(n) && n > 0);
+    const filasUsuarios = (await client.query(`SELECT id, rol, estado FROM usuarios WHERE id = ANY($1::int[]) ORDER BY id FOR SHARE`, [bloqueados])).rows;
+    const actor = filasUsuarios.find((u) => Number(u.id) === Number(actorId));
+    if (!actor || actor.estado !== "activo") throw new ErrorNegocio(403, "USUARIO_INACTIVO", "Tu usuario no está activo");
+    if (!puede(actor.rol, permiso, { flujos: FLUJO_ACTIVO })) throw new ErrorNegocio(403, "SIN_PERMISO", "No tienes permisos para esta acción", { permiso });
+
+    const sel = await client.query(`SELECT * FROM proyecto_entregables WHERE id = $1 FOR UPDATE`, [entregableId]);
+    if (sel.rowCount === 0) throw noEncontrado();
+    const fila = sel.rows[0];
+    // El docente del entregable no puede haber cambiado entre la resolución y el bloqueo (p. ej., un reporte histórico que se asignó).
+    const docentesAhora = (await relacionDeRecurso(client, "entregable", entregableId)).docentes.map(Number).sort((a, b) => a - b);
+    const docentesAntes = rel.docentes.map(Number).sort((a, b) => a - b);
+    if (docentesAhora.length !== docentesAntes.length || docentesAhora.some((d, i) => d !== docentesAntes[i])) {
+      throw new ErrorNegocio(409, "CONFLICTO_CONCURRENTE", "El entregable cambió mientras se revisaba; vuelve a cargarlo");
+    }
+    if (!tieneAlcanceGlobal(actor.rol)) {
+      const activo = await semestreActivo(client);
+      if (!ROLES_CON_ALCANCE.includes(actor.rol) || !activo || rel.semestre !== activo) throw noEncontrado();
+      const asignado = await client.query(
+        `SELECT 1 FROM docente_responsables
+         WHERE responsable_id = $1 AND tipo = $2 AND semestre = $3 AND vigente AND docente_id = ANY($4::int[]) LIMIT 1`,
+        [actor.id, actor.rol, activo, rel.docentes]
+      );
+      if (asignado.rowCount === 0) throw noEncontrado();
+    }
+
+    const envioActual = Number(fila.num_envios || 0);
+    const anterior = clasificarRevision(estadoDeFila(fila), { preaprobadoEnvio: fila.preaprobado_envio, envioActual });
+    const sinAcceso = motivo === "sin_acceso";
+    if (sinAcceso && accion !== "observar") throw new ErrorNegocio(400, "ESTADO_INVALIDO", "«No tengo acceso a la evidencia» devuelve el entregable como observado");
+    const comentarioFinal = sinAcceso && !String(comentario ?? "").trim() ? MENSAJE_SIN_ACCESO : comentario;
+    const t = transicionRevision(anterior, accion, { flujo: true, comentario: comentarioFinal, envioRevisado: envioNumero, envioActual });
+    if (!t.ok) throw new ErrorNegocio(t.http ?? 409, t.codigo, t.error, { estado: anterior, envio_actual: envioActual });
+    if (t.sinCambios) return { ok: true, estado: t.estado, estado_anterior: anterior, sin_cambios: true, envio_numero: envioActual };
+
+    const vigentes = await instantaneaDeEntregable(client, entregableId);
+    if (Array.isArray(evidenciasIds)) {
+      const vistas = [...new Set(evidenciasIds.map(Number))].sort((a, b) => a - b);
+      const reales = vigentes.map((v) => v.id).sort((a, b) => a - b);
+      if (vistas.length !== reales.length || vistas.some((x, i) => x !== reales[i])) {
+        throw new ErrorNegocio(409, "VERSION_DESACTUALIZADA", "La evidencia cambió desde que la abriste; vuelve a cargarla antes de decidir", { envio_actual: envioActual });
+      }
+    }
+    if (accion === "aprobar" && fila.preaprobado_por != null && Number(fila.preaprobado_por) === Number(actor.id)) {
+      throw new ErrorNegocio(409, "MISMO_REVISOR", "Quien realizó la revisión preliminar de este envío no puede aprobarlo definitivamente");
+    }
+
+    const nota = String(comentarioFinal ?? "").trim() || null;
+    if (accion === "preaprobar") {
+      await client.query(
+        `UPDATE proyecto_entregables SET preaprobado_por = $2, preaprobado_en = NOW(), preaprobado_envio = $3 WHERE id = $1`,
+        [entregableId, actor.id, envioActual]
+      );
+    } else {
+      // La marca de preaprobación se conserva: documenta qué revisión preliminar precedió a la decisión definitiva.
+      await client.query(
+        `UPDATE proyecto_entregables
+         SET estado_revision = $1, comentario_revision = $2, revisado_en = NOW(),
+             aprobado_en = CASE WHEN $1 = 'aprobado' THEN NOW() ELSE NULL END,
+             problema_acceso_en = CASE WHEN $4::boolean THEN NOW() ELSE NULL END,
+             completado = true
+         WHERE id = $3`,
+        [t.estado, nota, entregableId, sinAcceso]
+      );
+    }
+    const tipoRevision = accion === "preaprobar" ? "preliminar" : "definitiva";
+    const previa = accion !== "preaprobar" && anterior === "preaprobado"
+      ? { envio: Number(fila.preaprobado_envio), por: Number(fila.preaprobado_por), en: fila.preaprobado_en }
+      : null;
+    const afectadas = Array.isArray(evidenciasAfectadas) ? evidenciasAfectadas.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+    await registrarEvento(client, {
+      entregableId, docenteId: fila.docente_id, plantillaId: fila.plantilla_id,
+      tipo: sinAcceso ? "sin_acceso" : t.evento, anterior, nuevo: t.estado, actorId: actor.id, comentario: nota,
+      detalle: {
+        envio_numero: envioActual, evidencias: vigentes, tipo_revision: tipoRevision, flujo: "preaprobacion",
+        ...(previa ? { preaprobacion: previa } : {}),
+        ...(sinAcceso ? { motivo: "sin_acceso", evidencias_afectadas: afectadas } : {}),
+      },
+    });
+    // Sin datos personales innecesarios: ids, estados, envío y el texto de la observación (que el docente debe recibir).
+    await auditar(client, {
+      actorId: actor.id, accion: `revision.${accion}`, entidad: "proyecto_entregable", entidadId: entregableId,
+      detalle: {
+        rol: actor.rol, docente_id: fila.docente_id ?? rel.docentes[0] ?? null, semestre: rel.semestre, plantilla_id: fila.plantilla_id,
+        entregable_id: Number(entregableId), envio_numero: envioActual, evidencias_ids: vigentes.map((v) => v.id),
+        estado_anterior: anterior, estado_nuevo: t.estado, tipo_revision: tipoRevision, comentario: nota,
+        preaprobacion_previa: previa ? { envio: previa.envio, por: previa.por } : null, correlacion,
+      },
+    });
+    return { ok: true, estado: t.estado, estado_anterior: anterior, sin_cambios: false, envio_numero: envioActual };
   });
 }
 

@@ -53,16 +53,18 @@ export function armarCalendario(semana: SemanaActual | null, fechas: string[]): 
 
 /* ───────── estado visible ─────────
  * El estado lo calcula el backend; «vencido» es una condición adicional, no un estado. */
-export type EstatusKey = "aprobado" | "en_revision" | "observado" | "borrador" | "en_curso" | "no_iniciada";
+// Fase 4B: «preaprobado» es un estatus DERIVADO (enviado + revisión preliminar del envío vigente, calculada por el backend); no es un
+// estado persistido. Solo aparece con el flujo de preaprobación activo (el ítem trae `preaprobado`).
+export type EstatusKey = "aprobado" | "preaprobado" | "en_revision" | "observado" | "borrador" | "en_curso" | "no_iniciada";
 export const ESTATUS_LABEL: Record<EstatusKey, string> = {
-  aprobado: "Aprobado", en_revision: "En revisión", observado: "Observado", borrador: "Borrador", en_curso: "En curso", no_iniciada: "No iniciado",
+  aprobado: "Aprobado", preaprobado: "Preaprobado", en_revision: "En revisión", observado: "Observado", borrador: "Borrador", en_curso: "En curso", no_iniciada: "No iniciado",
 };
-export const ESTATUS_ORDEN: EstatusKey[] = ["observado", "en_revision", "borrador", "en_curso", "no_iniciada", "aprobado"];
+export const ESTATUS_ORDEN: EstatusKey[] = ["observado", "en_revision", "preaprobado", "borrador", "en_curso", "no_iniciada", "aprobado"];
 
-export function estatusDe(estado: EstadoEntregable, semanaEntregable: number, semanaActual: number | null): EstatusKey {
+export function estatusDe(estado: EstadoEntregable, semanaEntregable: number, semanaActual: number | null, preaprobado = false): EstatusKey {
   switch (estado) {
     case "aprobado": return "aprobado";
-    case "enviado": return "en_revision";
+    case "enviado": return preaprobado ? "preaprobado" : "en_revision";
     case "observado": return "observado";
     case "borrador": return "borrador";
     default: return semanaActual != null && semanaEntregable === semanaActual ? "en_curso" : "no_iniciada";

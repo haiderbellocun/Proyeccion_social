@@ -3,7 +3,7 @@
 // y acción, para no mostrar botones o enlaces que terminarían en 403 o en «Tu perfil no tiene acceso». El servidor lo vuelve a exigir siempre.
 // Sin dependencias del navegador: se prueba con `node --test` (tests/frontend/).
 
-export type ConPermisos = { permisos?: string[] } | null | undefined;
+export type ConPermisos = { permisos?: string[]; flujos?: { preaprobacion?: boolean; preaprobacion_incompatible?: boolean } } | null | undefined;
 
 const tiene = (user: ConPermisos, permiso: string) => Boolean(user?.permisos?.includes(permiso));
 
@@ -51,6 +51,18 @@ export const ACCIONES = Object.freeze({
   modificarEntregable: "entregables.modificar",
   /** Restablecer la configuración del grupo (DELETE …/excepcion): sigue siendo solo del administrador técnico. */
   restablecerAjuste: "sistema.administrar",
+  /**
+   * Fase 4B · Flujo de preaprobación. /auth/me solo incluye estos permisos con el flujo ACTIVO en el backend (variable + fase29/fase31):
+   * preaprobar (pasante, admin) = POST …/preaprobar; aprobar definitivamente (analista, admin) = PUT …/:id con estado aprobado.
+   * Con el flujo apagado nadie los recibe y la interfaz conserva Aprobar (revision.decidir) y Observar del administrador técnico.
+   */
+  preaprobarRevision: "revision.preliminar",
+  aprobarRevision: "revision.aprobar",
 });
 
 export const puedeHacer = (user: ConPermisos, accion: keyof typeof ACCIONES) => tiene(user, ACCIONES[accion]);
+
+/** Fase 4B: ¿el backend informa el flujo de preaprobación ACTIVO? (Solo decide qué se muestra.) */
+export const flujoPreaprobacionActivo = (user: ConPermisos) => user?.flujos?.preaprobacion === true;
+/** Fase 4B: flujo solicitado sobre un esquema incompatible: el backend rechaza las decisiones (503) hasta corregirlo. */
+export const flujoPreaprobacionIncompatible = (user: ConPermisos) => user?.flujos?.preaprobacion_incompatible === true;

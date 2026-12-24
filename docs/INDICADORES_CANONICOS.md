@@ -114,7 +114,7 @@ Presente en cada fila de docente, grupo, programa, regional y consolidado de las
 | `zona_horaria` | `America/Bogota` | |
 | `semana_academica` | entero \| null | semana del semestre que contiene la fecha de corte |
 | `programados`, `exigibles`, `aprobados`, `exigibles_aprobados`, `reportados`, `en_revision`, `observados`, `pendientes`, `vencidos` | enteros | conteos originales (se conservan en todo consolidado) |
-| `preaprobados` | null | **reservado** para REQ-06 (el estado no existe; no se implementó) |
+| `preaprobados` | null \| entero | `null` salvo con el flujo de preaprobación ACTIVO (fase 4B): preaprobados **vigentes**. Con el flujo activo se agregan `pendientes_revision_preliminar` y `pendientes_revision_definitiva` (`preliminar + definitiva = en_revision`). Un preaprobado sigue siendo `enviado`: cuenta como reportado y en revisión, **no** suma avance ni cumplimiento y no se cuenta dos veces. La API institucional publica siempre `null` (adaptador `contratoPublicoMetricas`) |
 | `avance_real_pct`, `avance_esperado_pct`, `cumplimiento_pct`, `avance_reportado_pct` | número (1 decimal) \| null | §3 |
 | `brecha_pp` | número \| null | puntos porcentuales con signo |
 | `semaforo` | `verde`·`amarillo`·`rojo`·`no_aplica`·`sin_entregables` | |
@@ -175,5 +175,5 @@ Presente en cada fila de docente, grupo, programa, regional y consolidado de las
 3. Exigible = fecha límite ≤ fecha de corte (el día cuenta; el resto de la semana no).
 4. Consolidados **ponderados** por carga (A 1/2 + B 9/10 = 83,3 %, no 70 %).
 5. Sin exigibles: «No aplica» (null), excluido de los consolidados por no aportar denominador.
-6. Lo reportado como métrica operativa separada; el lugar de «preaprobado» (REQ-06) en el contrato está reservado.
+6. Lo reportado como métrica operativa separada; «preaprobado» (REQ-06, fase 4B) es un conteo interno solo con el flujo activo; fórmulas sin cambios.
 7. Retiro futuro de los alias obsoletos `avance_real` / `porcentaje_real` (= reportado) en una versión 2 del contrato, con aviso a los consumidores de la API.

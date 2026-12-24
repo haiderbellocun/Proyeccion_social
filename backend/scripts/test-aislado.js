@@ -28,6 +28,8 @@ const SUITES_POR_OMISION = ["test/integration/metricas-semestre.integration.test
 
 const args = process.argv.slice(2);
 const conservar = args.includes("--conservar");
+// --sin-fase31: base desechable con el esquema ANTERIOR a la revisión preliminar (compatibilidad del código nuevo con fase31 pendiente).
+const sinFase31 = args.includes("--sin-fase31");
 const suites = args.filter((a) => !a.startsWith("--"));
 const archivos = suites.length ? suites : SUITES_POR_OMISION;
 
@@ -62,14 +64,17 @@ try {
   const envBase = { ...process.env, PGHOST: host, PGDATABASE: NOMBRE, DATABASE_URL: "", INSTANCE_CONNECTION_NAME: "" };
   const mig = spawnSync(process.execPath, ["scripts/migrate.js"], {
     cwd: backendDir, encoding: "utf8",
-    env: { ...envBase, PROYSOCIAL_APLICAR_FASE28: "1", PROYSOCIAL_APLICAR_FASE29: "1", PROYSOCIAL_APLICAR_FASE30: "1" },
+    env: {
+      ...envBase, PROYSOCIAL_APLICAR_FASE28: "1", PROYSOCIAL_APLICAR_FASE29: "1", PROYSOCIAL_APLICAR_FASE30: "1",
+      ...(sinFase31 ? {} : { PROYSOCIAL_APLICAR_FASE31: "1" }),
+    },
   });
   if (mig.status !== 0) throw new Error(`Falló la migración de la base temporal:\n${(mig.stdout + mig.stderr).slice(-1500)}`);
   const n = await enBase(async (c) => (await c.query(`SELECT COUNT(*)::int n FROM schema_migrations`)).rows[0].n);
-  console.log(`Esquema: ${n} migraciones aplicadas (incluidas fase28, fase29 y fase30). Suites: ${archivos.map((a) => path.basename(a)).join(", ")}`);
+  console.log(`Esquema: ${n} migraciones aplicadas (fase28–30${sinFase31 ? ", SIN fase31" : " y fase31"}). Suites: ${archivos.map((a) => path.basename(a)).join(", ")}`);
   const t = spawnSync(process.execPath, ["--test", "--test-concurrency=1", ...archivos], {
     cwd: backendDir, stdio: "inherit",
-    env: { ...envBase, PROYSOCIAL_TEST_AISLADA: "1", NODE_ENV: "test", JWT_SECRET: jwt, EMAIL_ENABLED: "false", SMTP_HOST: "" },
+    env: { ...envBase, PROYSOCIAL_TEST_AISLADA: "1", PROYSOCIAL_TEST_SIN_FASE31: sinFase31 ? "1" : "", NODE_ENV: "test", JWT_SECRET: jwt, EMAIL_ENABLED: "false", SMTP_HOST: "" },
   });
   codigo = t.status ?? 1;
 } catch (e) {

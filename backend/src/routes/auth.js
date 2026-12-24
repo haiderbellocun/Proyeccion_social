@@ -1,5 +1,6 @@
 import express from "express";
 import { ETIQUETA_ROL, permisosEfectivos } from "../services/permisos.js";
+import { flujosActivos } from "../services/flujoPreaprobacion.js";
 import { AVISO_PRUEBAS, demoPruebas } from "../config/demo.js";
 import { OAuth2Client } from "google-auth-library";
 import { pool } from "../db.js";
@@ -167,10 +168,13 @@ router.get("/me", requireAuth, async (req, res) => {
     // Fase 2: la semana académica la calcula el backend (America/Bogota); la interfaz no usa la hora del navegador como fuente de verdad.
     const hoy = hoyBogota();
     const calendario = semester ? normalizarCalendario(semester) : null;
+    // Fase 4B: estado del flujo de preaprobación (informativo para la interfaz; el backend lo vuelve a comprobar en cada decisión).
+    const flujos = await flujosActivos(pool);
     res.json({
       user: publicUser(req.user),
       // Permisos efectivos del rol (la interfaz solo decide qué mostrar; el servidor los vuelve a aplicar en cada petición).
-      permisos: permisosEfectivos(req.user.rol, { demo: req.demo === true && !demoPruebas() }),
+      permisos: permisosEfectivos(req.user.rol, { demo: req.demo === true && !demoPruebas(), flujos }),
+      flujos,
       // Entorno de la sesión (informativo para la interfaz; el servidor aplica las restricciones): pruebas públicas o demostración.
       entorno: req.demo ? (demoPruebas() ? { tipo: "pruebas", aviso: AVISO_PRUEBAS } : { tipo: "demo" }) : null,
       rol_etiqueta: ETIQUETA_ROL[req.user.rol] ?? req.user.rol,

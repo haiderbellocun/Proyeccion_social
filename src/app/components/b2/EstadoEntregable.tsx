@@ -10,8 +10,13 @@ const MAPA: Record<EstadoEntregable, { kind: Kind; label: string }> = {
   aprobado: { kind: "aprobado", label: "Aprobado" },
 };
 
-export function EstadoDeEntregable({ estado, vencido }: { estado?: EstadoEntregable | null; vencido?: boolean }) {
-  const m = MAPA[estado ?? "no_iniciado"] ?? MAPA.no_iniciado;
+/** Fase 4B: `preaprobado` (derivado por el backend, solo con el flujo activo) distingue la revisión preliminar de la aprobación. */
+export function EstadoDeEntregable({ estado, vencido, preaprobado }: { estado?: EstadoEntregable | null; vencido?: boolean; preaprobado?: boolean }) {
+  const m = estado === "enviado" && preaprobado === true
+    ? { kind: "preaprobado" as Kind, label: "Preaprobado" }
+    : estado === "enviado" && preaprobado === false
+    ? { kind: "revision" as Kind, label: "En revisión preliminar" }
+    : MAPA[estado ?? "no_iniciado"] ?? MAPA.no_iniciado;
   return (
     <span className="b2-acc-fila" style={{ gap: 6 }}>
       <Estado kind={m.kind} label={m.label} />

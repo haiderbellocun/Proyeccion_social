@@ -12,7 +12,10 @@ export interface EventoEntregable {
   creado_en: string;
   actor_nombre: string | null;
   actor_rol: string | null;
-  detalle: { envio_numero?: number; motivo?: string; evidencias?: { id: number; url: string }[] } | null;
+  detalle: {
+    envio_numero?: number; motivo?: string; evidencias?: { id: number; url: string }[];
+    /** Fase 4B */ tipo_revision?: "preliminar" | "definitiva" | "reapertura"; preaprobacion_invalidada?: { envio: number };
+  } | null;
 }
 
 export const EVENTO: Record<string, string> = {
@@ -23,7 +26,18 @@ export const EVENTO: Record<string, string> = {
   sin_acceso: "Coordinación no pudo abrir la evidencia",
   aprobacion: "Aprobado",
   reapertura: "Reabierto por coordinación",
+  // Fase 4B: la revisión preliminar no es una aprobación (el docente no ve quién la hizo).
+  preaprobacion: "Preaprobado · revisión preliminar (falta la revisión definitiva)",
+  edicion_evidencia: "Evidencia modificada por el docente",
 };
+
+/** Etiqueta del evento: con el flujo de preaprobación, las decisiones definitivas se nombran como tales. */
+export const etiquetaEvento = (ev: Pick<EventoEntregable, "tipo" | "detalle">) =>
+  ev.detalle?.tipo_revision === "definitiva" && ev.tipo === "aprobacion"
+    ? "Aprobado · revisión definitiva"
+    : ev.detalle?.tipo_revision === "definitiva" && ev.tipo === "observacion"
+    ? "Observado · revisión definitiva"
+    : EVENTO[ev.tipo] ?? ev.tipo;
 
 /** Línea de tiempo de un entregable. `ruta` = endpoint de historial (docente o administración). */
 export function HistorialEntregable({ ruta }: { ruta: string }) {
@@ -65,7 +79,7 @@ export function HistorialEntregable({ ruta }: { ruta: string }) {
               <Clock className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${ev.tipo === "sin_acceso" ? "text-amber-500" : "text-gray-400"}`} />
               <div>
                 <p>
-                  <span style={{ fontWeight: 600 }}>{EVENTO[ev.tipo] ?? ev.tipo}</span>
+                  <span style={{ fontWeight: 600 }}>{etiquetaEvento(ev)}</span>
                   {ev.detalle?.envio_numero ? ` (envío ${ev.detalle.envio_numero})` : ""}
                   {" · "}{formatDateTimeBogota(ev.creado_en)}
                   {ev.actor_nombre ? ` · ${ev.actor_nombre}${ev.actor_rol === "admin" ? " (coordinación)" : ""}` : ""}
@@ -73,6 +87,7 @@ export function HistorialEntregable({ ruta }: { ruta: string }) {
                 {ev.detalle?.evidencias && ev.detalle.evidencias.length > 0 && (
                   <p className="text-gray-500">{ev.detalle.evidencias.length} enlace(s) de evidencia</p>
                 )}
+                {ev.detalle?.preaprobacion_invalidada && <p className="text-gray-500">La preaprobación del envío {ev.detalle.preaprobacion_invalidada.envio} dejó de valer.</p>}
                 {ev.comentario && <p className="text-gray-600">«{ev.comentario}»</p>}
               </div>
             </li>

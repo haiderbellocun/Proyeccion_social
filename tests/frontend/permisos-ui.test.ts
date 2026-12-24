@@ -3,8 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ACCIONES, permisoDePantalla, puedeAbrir, puedeHacer } from "../../src/app/config/permisosUi.ts";
-import { permisoDeRuta, permisosDe, ROLES } from "../../backend/src/services/permisos.js";
+import { ACCIONES, flujoPreaprobacionActivo, permisoDePantalla, puedeAbrir, puedeHacer } from "../../src/app/config/permisosUi.ts";
+import { permisoDeRuta, permisosDe, permisosEfectivos, ROLES } from "../../backend/src/services/permisos.js";
 
 const sesion = (rol: string) => ({ permisos: permisosDe(rol) });
 
@@ -41,7 +41,12 @@ test("casos de la auditoría: botones y enlaces que antes terminaban en «sin ac
 
 test("acciones: el permiso declarado coincide con el que aplica el servidor a su endpoint", () => {
   assert.equal(ACCIONES.notificarDocente, permisoDeRuta("POST", "/notificaciones"), "POST /admin/notificaciones");
-  assert.equal(ACCIONES.decidirRevision, permisoDeRuta("PUT", "/reportes-revision/5"));
+  // Fase 4B (cambio intencional): la guardia del PUT exige revision.observar y el manejador exige además revision.decidir para aprobar
+  // (flujo apagado). Quien ve el botón «Aprobar» pasa la guardia y el manejador; nadie más.
+  assert.equal(ACCIONES.observarRevision, permisoDeRuta("PUT", "/reportes-revision/5"));
+  for (const rol of ROLES) {
+    if (puedeHacer(sesion(rol), "decidirRevision")) assert.ok(puedeHacer(sesion(rol), "observarRevision"), `aprobar ⇒ pasa la guardia · ${rol}`);
+  }
   for (const rol of ROLES) {
     assert.equal(puedeHacer(sesion(rol), "notificarDocente"), rol === "admin", `notificar · ${rol}`);
     assert.equal(puedeHacer(sesion(rol), "consultarHistorico"), ["admin", "coordinacion"].includes(rol), `histórico · ${rol}`);
@@ -60,11 +65,39 @@ test("fase 3 · cada acción de la interfaz usa el permiso que el servidor aplic
   for (const [accion, roles] of Object.entries(esperado)) {
     assert.deepEqual(ROLES.filter((r) => puedeHacer(sesion(r), accion as keyof typeof ACCIONES)), roles, accion);
   }
-  // Ningún botón de preaprobación todavía (fase 4).
-  assert.ok(!Object.values(ACCIONES).includes("revision.preliminar"));
+  // Fase 4B (cambio intencional; antes: «ningún botón de preaprobación todavía»): las acciones existen, pero con el flujo APAGADO
+  // ningún perfil las recibe del servidor, así que la interfaz no las ofrece.
+  for (const accion of ["preaprobarRevision", "aprobarRevision"] as const) {
+    assert.deepEqual(ROLES.filter((r) => puedeHacer(sesion(r), accion)), [], accion);
+  }
   // La bandeja no ofrece «Todos los semestres» a quien no consulta el histórico (el servidor resuelve siempre el activo).
   const rr = readFileSync(new URL("../../src/app/pages/ReportReview.tsx", import.meta.url), "utf8");
   assert.match(rr, /puedeHacer\(readCurrentUser\(\), "consultarHistorico"\)\s*\n?\s*\? <><option value="Todos">Todos los semestres<\/option>/);
+});
+
+test("fase 4B · con el flujo ACTIVO la interfaz ofrece exactamente lo que el servidor concede (preaprobar, aprobar, observar)", () => {
+  const flujos = { preaprobacion: true };
+  const conFlujo = (rol: string) => ({ permisos: permisosEfectivos(rol, { flujos }), flujos });
+  assert.equal(ACCIONES.preaprobarRevision, permisoDeRuta("POST", "/reportes-revision/5/preaprobar"));
+  assert.equal(ACCIONES.aprobarRevision, "revision.aprobar");
+  const esperado: Record<string, string[]> = {
+    preaprobarRevision: ["admin", "pasante"],
+    aprobarRevision: ["admin", "analista"],
+    observarRevision: ["admin", "analista"],
+    // Sin cambios respecto de la fase 3:
+    decidirRevision: ["admin"], reabrirEntregable: ["admin"], modificarFechas: ["admin", "coordinacion", "gestor"], modificarEntregable: ["admin", "coordinacion", "gestor"],
+  };
+  for (const [accion, roles] of Object.entries(esperado)) {
+    assert.deepEqual(ROLES.filter((r) => puedeHacer(conFlujo(r), accion as keyof typeof ACCIONES)), roles, accion);
+  }
+  // La guardia de la decisión definitiva (PUT) deja pasar exactamente a quien aprueba u observa.
+  assert.deepEqual(ROLES.filter((r) => permisosEfectivos(r, { flujos }).includes(permisoDeRuta("PUT", "/reportes-revision/5"))), ["admin", "analista"]);
+  assert.equal(flujoPreaprobacionActivo(conFlujo("pasante")), true);
+  assert.equal(flujoPreaprobacionActivo(sesion("pasante")), false);
+  // La bandeja decide los botones con el flujo y el estado operativo (sin botones de aprobación para el pasante).
+  const rr = readFileSync(new URL("../../src/app/pages/ReportReview.tsx", import.meta.url), "utf8");
+  assert.match(rr, /const puedePre = flujo && r\.operativo === "pendiente_preliminar" && puedeHacer\(u, "preaprobarRevision"\)/);
+  assert.match(rr, /const puedeAprobar = flujo \? r\.operativo === "preaprobado" && puedeHacer\(u, "aprobarRevision"\) : puedeHacer\(u, "decidirRevision"\)/);
 });
 
 test("la interfaz no concede nada que el servidor no conceda (ninguna pantalla abierta sin el permiso de su API principal)", () => {

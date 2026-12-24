@@ -165,7 +165,11 @@ export async function iniciativasDeEntregables(pool, entregableIds) {
 }
 
 /** Línea de tiempo del entregable: eventos (con actor) y versiones de evidencias. Solo lectura. */
-export async function historialDeEntregable(pool, entregableId) {
+/**
+ * Historial de un entregable. `ocultarRevisorPreliminar` (vista del DOCENTE, fase 4B): la revisión preliminar se muestra sin la identidad
+ * de quien la hizo (ni nombre, ni id, ni rol), también dentro del detalle de la decisión definitiva posterior.
+ */
+export async function historialDeEntregable(pool, entregableId, { ocultarRevisorPreliminar = false } = {}) {
   const eventos = await pool.query(
     `SELECT ev.id, ev.tipo, ev.estado_anterior, ev.estado_nuevo, ev.comentario, ev.creado_en, ev.detalle,
             ev.actor_id, NULLIF(TRIM(COALESCE(u.nombre, '') || ' ' || COALESCE(u.apellido, '')), '') AS actor_nombre, u.rol AS actor_rol
@@ -176,7 +180,13 @@ export async function historialDeEntregable(pool, entregableId) {
     [entregableId]
   );
   const evidencias = (await evidenciasDeEntregables(pool, [Number(entregableId)])).get(Number(entregableId)) ?? [];
-  return { eventos: eventos.rows.map((e) => ({ ...e, id: Number(e.id) })), evidencias };
+  const anonimo = (e) => {
+    if (!ocultarRevisorPreliminar) return e;
+    const detalle = e.detalle?.preaprobacion ? { ...e.detalle, preaprobacion: { envio: e.detalle.preaprobacion.envio, en: e.detalle.preaprobacion.en } } : e.detalle;
+    if (e.tipo === "preaprobacion") return { ...e, actor_id: null, actor_nombre: null, actor_rol: null, detalle };
+    return { ...e, detalle };
+  };
+  return { eventos: eventos.rows.map((e) => anonimo({ ...e, id: Number(e.id) })), evidencias };
 }
 
 /** Rellena entregable_evidencias para entregables con url_evidencia anterior al Bloque 3. Idempotente. */

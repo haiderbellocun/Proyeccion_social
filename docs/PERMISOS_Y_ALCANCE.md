@@ -75,7 +75,7 @@
 
 **Restricción de aprobación conservada:** solo el administrador técnico aprueba, observa o reabre. No se habilitó ninguna aprobación nueva.
 
-## 4. Matriz OBJETIVO para la fase 4 (no implementada; requiere ratificación)
+## 4. Matriz OBJETIVO para la fase 4 (histórico del diseño; la implementación de la fase 4B está en §11)
 
 | Capacidad | Permiso | admin | coordinación | gestor | analista | pasante |
 |---|---|---|---|---|---|---|
@@ -85,7 +85,7 @@
 | Calificar | `revision.calificar` | ✔ | por confirmar | ✔¹ | ✔¹ | — |
 | Modificar fechas / entregables | `fechas.modificar`, `entregables.modificar` | ✔ | ✔ | ✔¹ | — | — |
 
-En la fase 4 la ruta `PUT /admin/reportes-revision/:id` deberá exigir `revision.observar` **o** `revision.decidir` según la transición, y `revision.decidir` deberá exigir el estado preaprobado. Hoy el manejador ya separa ambas capacidades.
+Implementado en la fase 4B con un permiso propio `revision.aprobar` (no `revision.decidir`) y sin ampliar a gestor ni coordinación: ver §11.
 
 ## 5. Autorización por recurso (IDOR/BOLA)
 
@@ -191,6 +191,21 @@ Escalamiento horizontal comprobado:
 6. Las iniciativas (`/admin/proyectos`, `/docentes/:id/iniciativas`) no pertenecen a un semestre: un perfil limitado ve las iniciativas de sus docentes asignados aunque hayan empezado en semestres anteriores.
 7. Las cantidades 1 / 3 / 3 / 6 son operativas: no se imponen en el código.
 
-## 11. Fase 4 (preaprobación): diseño, no efectivo
+## 11. Fase 4B (preaprobación): implementada, apagada por omisión
 
-La matriz de permisos con el flujo habilitado (pasante preaprueba, analista aprueba u observa preaprobados, solo el administrador técnico reabre) y su activación por bandera del backend están en `docs/FLUJO_PREAPROBACION.md` §3.4 y §4. **No cambia nada de esta matriz efectiva** hasta autorizar la migración `fase31` y activar el flujo. Las capacidades nuevas se evaluarán como `puede(rol, permiso) && flujoActivo`, para que el analista no pueda aprobar con el flujo apagado.
+Con `PROYSOCIAL_FLUJO_PREAPROBACION` ausente esta matriz efectiva **no cambia** (§3). Con el flujo activo y el esquema compatible (fase29 + fase31) se agregan, en la misma matriz (`PERMISOS_CON_FLUJO_PREAPROBACION` en `permisos.js`; no hay otro RBAC):
+
+| Capacidad | Permiso | admin | coordinación | gestor | analista | pasante |
+|---|---|---|---|---|---|---|
+| Preaprobar (revisión preliminar del envío vigente) | `revision.preliminar` | ✔ | — | — | — | ✔¹ |
+| Aprobar definitivamente (solo un preaprobado, de OTRO revisor) | `revision.aprobar` | ✔ | — | — | ✔¹ | — |
+| Observar / «No tengo acceso» (solo un preaprobado) | `revision.observar` | ✔ | — | — | ✔¹ | — |
+| Reabrir un aprobado (motivo obligatorio) | `revision.decidir` | ✔ | — | — | — | — |
+| Fechas y entregables | `fechas.modificar`, `entregables.modificar` | sin cambios (fase 3) |||||
+
+¹ Docentes asignados de forma vigente y solo el semestre activo (autorización por recurso de la fase 3, revalidada dentro de la transacción).
+
+- **Rutas:** `PUT /admin/reportes-revision/:id` queda con guardia `revision.observar` (capacidad mínima común); el manejador exige `revision.decidir` para aprobar con el flujo apagado y `revision.aprobar` con el flujo activo. Nueva `POST /admin/reportes-revision/:id/preaprobar` → `revision.preliminar`. Con el flujo apagado nadie tiene `revision.preliminar` ni `revision.aprobar` (403); con el flujo solicitado y el esquema incompatible, 503 explícito.
+- **Separación de funciones:** quien preaprobó un envío no lo aprueba (409 `MISMO_REVISOR`), aunque cambie de rol; sin excepción para el administrador.
+- **Escalamiento comprobado** (integración y E2E): vertical (pasante no aprueba, analista no preaprueba, gestor y coordinación no deciden), horizontal e IDOR/BOLA (otro docente, otro semestre, id inexistente → 404), manipulación de `envio_numero`/`evidencias_ids` (409) y del estado en el frontend (el backend revalida).
+- Detalle completo: `docs/FLUJO_PREAPROBACION.md`.

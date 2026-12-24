@@ -21,7 +21,8 @@ import {
   sumarDias,
   toDateOnlyISO,
 } from "../services/matrizService.js";
-import { aplicarRevisionAdmin, reabrirEntregable } from "../services/entregableWorkflowService.js";
+import { aplicarRevisionAdmin, decidirRevisionConFlujo, reabrirEntregable } from "../services/entregableWorkflowService.js";
+import { esquemaPreaprobacion, exigirFlujoCoherente } from "../services/flujoPreaprobacion.js";
 import { consolidar, indicadoresDesdeConteos } from "../services/indicadores.js";
 import { consultarSeguimiento, consultarSeguimientoDocente } from "../services/seguimientoService.js";
 import {
@@ -721,6 +722,18 @@ router.get("/metricas", async (req, res) => {
 // con `estado` también observados, aprobados, con problema de acceso o todos. Filtros en el servidor:
 // escuela, programa, docente (nombre o docente_id), semestre, iniciativa (q) y rango de fechas de envío.
 const ESTADOS_BANDEJA = ["enviado", "observado", "aprobado", "sin_acceso", "todos"];
+// Fase 4B: colas derivadas, solo con el flujo de preaprobación ACTIVO (con el flujo apagado responden 400 como cualquier valor desconocido).
+const ESTADOS_BANDEJA_FLUJO = ["pendiente_preliminar", "preaprobado"];
+/** Identificador de correlación del cliente (x-request-id), solo si es un token simple; nunca texto libre en la auditoría. */
+const correlacionDe = (req) => {
+  const v = String(req.get("x-request-id") || "").trim();
+  return /^[A-Za-z0-9._:-]{1,100}$/.test(v) ? v : null;
+};
+/** Número de envío revisado (entero ≥ 1) o null. */
+const numeroEnvio = (v) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 ? n : null;
+};
 router.get("/reportes-revision", async (req, res) => {
   const page = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
   const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || "20"), 10) || 20));
@@ -735,7 +748,11 @@ router.get("/reportes-revision", async (req, res) => {
     return res.status(400).json({ error: "reporte inválido" });
   }
   const estado = String(req.query.estado || "enviado");
-  if (!ESTADOS_BANDEJA.includes(estado)) return res.status(400).json({ error: "estado inválido" });
+  // Fase 4B: con el flujo apagado NINGUNA consulta toca las columnas de fase31 (compatibilidad con esquemas anteriores).
+  const flujoActivo = req.flujos?.preaprobacion === true;
+  if (!ESTADOS_BANDEJA.includes(estado) && !(flujoActivo && ESTADOS_BANDEJA_FLUJO.includes(estado))) {
+    return res.status(400).json({ error: "estado inválido" });
+  }
   const texto = (k) => {
     const v = String(req.query[k] ?? "").trim();
     return v ? v.slice(0, 120) : null;
@@ -760,6 +777,10 @@ router.get("/reportes-revision", async (req, res) => {
   };
   if (estado === "sin_acceso") filtros.push("e.problema_acceso_en IS NOT NULL AND COALESCE(e.estado_revision, 'enviado') = 'observado'");
   else if (estado === "todos") filtros.push("COALESCE(e.estado_revision, 'enviado') IN ('enviado', 'observado', 'aprobado')");
+  // Preaprobado = enviado cuya revisión preliminar es del envío vigente; pendiente de revisión preliminar = el resto de los enviados.
+  else if (estado === "pendiente_preliminar") {
+    filtros.push("COALESCE(e.estado_revision, 'enviado') = 'enviado' AND (e.preaprobado_envio IS NULL OR e.preaprobado_envio <> COALESCE(e.num_envios, 0))");
+  } else if (estado === "preaprobado") filtros.push("COALESCE(e.estado_revision, 'enviado') = 'enviado' AND e.preaprobado_envio = COALESCE(e.num_envios, 0)");
   else add("COALESCE(e.estado_revision, 'enviado') = ?", estado);
   if (requestedReportId != null) add("e.id = ?", requestedReportId);
   if (idsAlcance(req)) add("u.id = ANY(?::int[])", idsAlcance(req));
@@ -785,6 +806,7 @@ router.get("/reportes-revision", async (req, res) => {
       LEFT JOIN plantilla_entregables t ON t.id = e.plantilla_id
       LEFT JOIN grupos_matriz g ON g.id = t.grupo_id
       LEFT JOIN docente_entregable_excepciones dex ON dex.plantilla_id = t.id AND dex.docente_id = u.id
+      ${flujoActivo ? "LEFT JOIN usuarios pre ON pre.id = e.preaprobado_por" : ""}
       WHERE ${donde}`;
   const offset = (page - 1) * limit;
   try {
@@ -822,6 +844,10 @@ router.get("/reportes-revision", async (req, res) => {
         u.nombre,
         u.apellido,
         u.correo
+        ${flujoActivo
+          ? `, e.preaprobado_envio, e.preaprobado_en,
+             NULLIF(TRIM(COALESCE(pre.nombre, '') || ' ' || COALESCE(pre.apellido, '')), '') AS preaprobado_por_nombre`
+          : ""}
       ${desdeSql}
       ORDER BY
         CASE COALESCE(e.estado_revision, 'enviado')
@@ -840,6 +866,9 @@ router.get("/reportes-revision", async (req, res) => {
     const ids = result.rows.map((r) => r.id);
     const evidencias = await evidenciasDeEntregables(pool, ids);
     const hoy = hoyBogota();
+    const diasDesde = (f) => (f ? Math.max(0, Math.round((Date.parse(`${hoy}T00:00:00Z`) - Date.parse(`${fechaBogota(f)}T00:00:00Z`)) / 86400000)) : null);
+    // Quién hizo la revisión preliminar: visible para quien revisa (preliminar o definitiva); nunca para el docente.
+    const verRevisor = flujoActivo && (puede(req.user?.rol, "revision.aprobar", { flujos: req.flujos }) || puede(req.user?.rol, "revision.preliminar", { flujos: req.flujos }));
     const reportes = (result.rows || []).map((r) => {
       const todas = evidencias.get(r.id) ?? [];
       const requisito = resolverRequisitoEvidencia({ tipo_evidencia: r.tipo_evidencia, requiere_evidencia: r.requiere_evidencia, descripcion_evidencia: r.descripcion_evidencia });
@@ -878,6 +907,21 @@ router.get("/reportes-revision", async (req, res) => {
         docente_id: r.docente_id,
         docente_nombre: [r.nombre, r.apellido].filter(Boolean).join(" "),
         docente_correo: r.correo || "",
+        // Fase 4B (solo con el flujo activo; con el flujo apagado la respuesta no cambia).
+        ...(flujoActivo ? (() => {
+          const vigente = r.estado_revision === "enviado" && r.preaprobado_envio != null && Number(r.preaprobado_envio) === Number(r.num_envios);
+          return {
+            estado_operativo: r.estado_revision === "enviado" ? (vigente ? "preaprobado" : "pendiente_preliminar") : r.estado_revision,
+            preaprobacion: vigente
+              ? {
+                  envio_numero: Number(r.preaprobado_envio),
+                  fecha: r.preaprobado_en,
+                  revisor: verRevisor ? r.preaprobado_por_nombre || null : null,
+                  dias_pendiente_definitiva: diasDesde(r.preaprobado_en),
+                }
+              : null,
+          };
+        })() : {}),
       };
     });
 
@@ -889,6 +933,7 @@ router.get("/reportes-revision", async (req, res) => {
         limit,
         total: countResult.rows[0]?.total ?? 0,
       },
+      ...(flujoActivo ? { flujo: { preaprobacion: true } } : {}),
     });
   } catch (error) {
     console.error("Error en /admin/reportes-revision", error);
@@ -923,12 +968,31 @@ router.put("/reportes-revision/:id", async (req, res) => {
       error: "estado_revision debe ser aprobado u observado",
     });
   }
-  // Fase 3: aprobar (revision.decidir, exigido por la guardia) y observar (revision.observar) son capacidades separadas.
-  // Hoy ambas son solo del administrador técnico; la máquina de estados no cambia.
-  if (estado_revision === "observado" && !puede(req.user?.rol, "revision.observar")) {
-    return res.status(403).json({ error: "No tienes permisos para esta acción", permiso: "revision.observar" });
-  }
   try {
+    // Fase 4B: flujo solicitado sobre un esquema incompatible ⇒ 503 explícito (no se decide con un flujo distinto del pedido).
+    const flujo = await exigirFlujoCoherente(pool);
+    if (flujo.activo) {
+      // Flujo ACTIVO: aprobar exige revision.aprobar y una preaprobación vigente de OTRO usuario; observar, revision.observar. El servicio
+      // vuelve a comprobar todo dentro de la transacción (usuario activo, rol actual, alcance, semestre, estado y versión).
+      const accion = estado_revision === "aprobado" ? "aprobar" : "observar";
+      const permiso = accion === "aprobar" ? "revision.aprobar" : "revision.observar";
+      if (!puede(req.user?.rol, permiso, { flujos: req.flujos })) return res.status(403).json({ error: "No tienes permisos para esta acción", permiso });
+      const envio = numeroEnvio(req.body?.envio_numero);
+      if (envio == null) return res.status(400).json({ error: "envio_numero es obligatorio con el flujo de preaprobación", codigo: "ENVIO_REQUERIDO" });
+      if (!(await autorizarRecurso(pool, req, "entregable", entregableId))) return res.status(404).json({ error: "Reporte no encontrado" });
+      return res.json(await decidirRevisionConFlujo(pool, {
+        entregableId, accion, comentario: comentario_revision, motivo: motivo ?? null, envioNumero: envio,
+        evidenciasIds: Array.isArray(req.body?.evidencias_ids) ? req.body.evidencias_ids : null,
+        evidenciasAfectadas: evidencias_afectadas, actorId: Number(req.user?.id), correlacion: correlacionDe(req),
+      }));
+    }
+    // Flujo APAGADO (comportamiento anterior): aprobar = revision.decidir, observar = revision.observar (ambas solo del admin).
+    if (estado_revision === "aprobado" && !puede(req.user?.rol, "revision.decidir")) {
+      return res.status(403).json({ error: "No tienes permisos para esta acción", permiso: "revision.decidir" });
+    }
+    if (estado_revision === "observado" && !puede(req.user?.rol, "revision.observar")) {
+      return res.status(403).json({ error: "No tienes permisos para esta acción", permiso: "revision.observar" });
+    }
     if (!(await autorizarRecurso(pool, req, "entregable", entregableId))) return res.status(404).json({ error: "Reporte no encontrado" });
     const out = await aplicarRevisionAdmin(pool, {
       entregableId,
@@ -944,18 +1008,47 @@ router.put("/reportes-revision/:id", async (req, res) => {
   }
 });
 
+// Fase 4B · Revisión preliminar satisfactoria (preaprobación) del envío vigente. Solo con el flujo ACTIVO: con el flujo apagado la guardia
+// ya responde 403 (revision.preliminar no es efectiva para nadie) y, si llegara aquí, 409 FLUJO_DESHABILITADO. Comentario opcional.
+router.post("/reportes-revision/:id/preaprobar", async (req, res) => {
+  const entregableId = Number(req.params.id);
+  if (!Number.isInteger(entregableId) || entregableId <= 0) return res.status(400).json({ error: "id inválido" });
+  try {
+    const flujo = await exigirFlujoCoherente(pool);
+    if (!flujo.activo) return res.status(409).json({ error: "La revisión preliminar no está habilitada", codigo: "FLUJO_DESHABILITADO" });
+    const envio = numeroEnvio(req.body?.envio_numero);
+    if (envio == null) return res.status(400).json({ error: "envio_numero es obligatorio", codigo: "ENVIO_REQUERIDO" });
+    const comentario = String(req.body?.comentario ?? "").trim();
+    if (comentario.length > 2000) return res.status(400).json({ error: "El comentario admite hasta 2000 caracteres" });
+    if (!(await autorizarRecurso(pool, req, "entregable", entregableId))) return res.status(404).json({ error: "Reporte no encontrado" });
+    res.json(await decidirRevisionConFlujo(pool, {
+      entregableId, accion: "preaprobar", comentario, envioNumero: envio,
+      evidenciasIds: Array.isArray(req.body?.evidencias_ids) ? req.body.evidencias_ids : null,
+      actorId: Number(req.user?.id), correlacion: correlacionDe(req),
+    }));
+  } catch (error) {
+    responderError(res, error, "Error en POST /admin/reportes-revision/:id/preaprobar");
+  }
+});
+
 // Procedimiento administrativo controlado para devolver un entregable aprobado a revisión.
 router.post("/reportes-revision/:id/reabrir", async (req, res) => {
   const entregableId = Number(req.params.id);
   const { motivo, destino } = req.body || {};
   if (!entregableId) return res.status(400).json({ error: "id inválido" });
   try {
+    const flujo = await exigirFlujoCoherente(pool);
     if (!(await autorizarRecurso(pool, req, "entregable", entregableId))) return res.status(404).json({ error: "Reporte no encontrado" });
+    // Con fase31 presente (flujo activo o apagado) la reapertura limpia la preaprobación vigente: al reactivar el flujo no se reutiliza.
+    const columnas = flujo.activo || (await esquemaPreaprobacion(pool)).columnas;
     const out = await reabrirEntregable(pool, {
       entregableId,
       actorId: Number(req.user?.id),
       motivo: String(motivo ?? ""),
       destino: destino === "observado" ? "observado" : "enviado",
+      limpiarPreliminar: columnas,
+      auditarFlujo: flujo.activo,
+      correlacion: correlacionDe(req),
     });
     res.json(out);
   } catch (error) {

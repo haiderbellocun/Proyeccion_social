@@ -30,7 +30,11 @@ export function ProtectedRoute({ role, children }: { role: UserRole; children: R
         const response = await apiFetch(`${API_BASE}/auth/me`);
         if (!response.ok) throw new Error("Sesión no autorizada");
         const data = await response.json();
-        const user = { ...(data.user as CurrentUser), permisos: Array.isArray(data.permisos) ? data.permisos.map(String) : [] };
+        const user = {
+          ...(data.user as CurrentUser),
+          permisos: Array.isArray(data.permisos) ? data.permisos.map(String) : [],
+          flujos: { preaprobacion: data.flujos?.preaprobacion === true, preaprobacion_incompatible: data.flujos?.preaprobacion_incompatible === true },
+        };
         const semester = (data.semestre || null) as CurrentSemester | null;
         if (!user?.id || !user?.rol) throw new Error("Sesión incompleta");
         saveSessionContext(user, semester);

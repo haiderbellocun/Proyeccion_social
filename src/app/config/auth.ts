@@ -14,6 +14,8 @@ export interface CurrentUser {
   foto_url: string | null;
   /** Permisos efectivos que entrega /auth/me. Solo deciden qué se MUESTRA: el servidor los vuelve a aplicar en cada petición. */
   permisos: string[];
+  /** Fase 4B: estado del flujo de preaprobación según el backend (informativo; el servidor lo comprueba en cada decisión). */
+  flujos?: { preaprobacion: boolean; preaprobacion_incompatible?: boolean };
 }
 
 export const esAdministrativo = (rol: UserRole | undefined | null) => rol != null && rol !== "docente";
@@ -114,6 +116,10 @@ export function readCurrentUser(): CurrentUser | null {
       rol: ROLES.includes(candidate.rol) ? (candidate.rol as UserRole) : "docente",
       foto_url: candidate.foto_url ? String(candidate.foto_url) : null,
       permisos: Array.isArray(candidate.permisos) ? candidate.permisos.map(String) : [],
+      flujos: {
+        preaprobacion: candidate.flujos?.preaprobacion === true,
+        preaprobacion_incompatible: candidate.flujos?.preaprobacion_incompatible === true,
+      },
     };
   } catch {
     return null;

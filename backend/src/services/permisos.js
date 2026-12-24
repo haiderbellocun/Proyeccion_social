@@ -9,6 +9,7 @@
 // · Es una propuesta de MÍNIMOS PRIVILEGIOS pendiente de aprobación institucional (ver docs/MEJORAS_PROYSOCIAL_OBSERVACIONES_PILOTO.md §4).
 import { ErrorNegocio } from "./matrizService.js";
 import { demoPruebas } from "../config/demo.js";
+import { flujosActivos } from "./flujoPreaprobacion.js";
 
 export const ROLES = ["admin", "coordinacion", "gestor", "analista", "pasante", "docente"];
 /** Perfiles que entran al portal administrativo. */
@@ -37,12 +38,14 @@ export const PERMISOS = Object.freeze({
   // Documento de identidad: completo para quien gestiona usuarios y coordinación; enmascarado para gestor/analista de su alcance.
   "documento.ver": ["admin", "coordinacion"],
   "documento.ver_parcial": ["gestor", "analista"],
-  // Decisiones sobre entregables: sin cambios hasta la fase 4 (preaprobación). Aprobar y observar son capacidades separadas para que la
-  // fase 4 pueda asignarlas por perfil sin tocar este mapa de rutas; hoy ambas siguen siendo solo del administrador técnico.
+  // Decisiones sobre entregables con el flujo de preaprobación APAGADO (comportamiento anterior): solo el administrador técnico aprueba,
+  // observa y reabre. revision.decidir = aprobar (flujo anterior) y reabrir (ambos flujos).
   "revision.decidir": ["admin"],
   "revision.observar": ["admin"],
-  // Reservadas para la fase 4 (sin endpoint todavía): nadie las tiene. Ver docs/PERMISOS_Y_ALCANCE.md, «permisos objetivo».
+  // Fase 4B: preaprobar y aprobar definitivamente. Con el flujo apagado nadie las tiene; con el flujo ACTIVO rige
+  // PERMISOS_CON_FLUJO_PREAPROBACION (abajo). revision.calificar sigue reservada: no existe calificación numérica.
   "revision.preliminar": [],
+  "revision.aprobar": [],
   "revision.calificar": [],
   // Fase 3 · Modificaciones operativas de un docente (ajuste individual de fechas o del texto/iniciativa de un entregable), con su alcance,
   // solo en el semestre activo, sin alterar aprobados y auditadas en entregable_eventos. Las plantillas globales siguen siendo del admin.
@@ -57,20 +60,34 @@ export const PERMISOS = Object.freeze({
   "notificaciones.admin": ["admin"],
 });
 
-export function puede(rol, permiso) {
-  return Boolean(PERMISOS[permiso]?.includes(rol));
+/**
+ * Fase 4B · Variante de la MISMA matriz que rige solo con el flujo de preaprobación ACTIVO (flujoPreaprobacion.js: variable de entorno +
+ * esquema fase29/fase31 compatible). Sustituye únicamente estas tres entradas; el resto de PERMISOS no cambia. Gestor y coordinación no
+ * reciben capacidades de decisión (pendiente de ratificación). El pasante preaprueba pero NO devuelve con observaciones (extensión
+ * diseñada y apagada); el analista aprueba u observa solo lo preaprobado (lo exige la máquina de estados, no el permiso).
+ */
+export const PERMISOS_CON_FLUJO_PREAPROBACION = Object.freeze({
+  "revision.preliminar": ["admin", "pasante"],
+  "revision.aprobar": ["admin", "analista"],
+  "revision.observar": ["admin", "analista"],
+});
+
+/** `flujos.preaprobacion` = flujo activo (no basta con solicitarlo). Sin `flujos`, el comportamiento es el anterior. */
+export function puede(rol, permiso, { flujos = null } = {}) {
+  const tabla = flujos?.preaprobacion === true && PERMISOS_CON_FLUJO_PREAPROBACION[permiso] ? PERMISOS_CON_FLUJO_PREAPROBACION : PERMISOS;
+  return Boolean(tabla[permiso]?.includes(rol));
 }
 
-export function permisosDe(rol) {
-  return Object.keys(PERMISOS).filter((p) => puede(rol, p));
+export function permisosDe(rol, opciones = {}) {
+  return Object.keys(PERMISOS).filter((p) => puede(rol, p, opciones));
 }
 
 /**
  * Permisos efectivos de una sesión. En el modo demostración (sesión «demo», solo lectura) nunca se conceden los permisos del documento de
  * identidad, aunque el perfil sintético sea administrador: la demostración no debe mostrar datos personales en ningún caso (R6).
  */
-export function permisosEfectivos(rol, { demo = false } = {}) {
-  const p = permisosDe(rol);
+export function permisosEfectivos(rol, { demo = false, flujos = null } = {}) {
+  const p = permisosDe(rol, { flujos });
   return demo ? p.filter((x) => !x.startsWith("documento.")) : p;
 }
 
@@ -92,7 +109,10 @@ export const RUTAS_ADMIN = [
   R("PUT", /^\/docentes\/[^/]+\/plantillas\/[^/]+\/excepcion$/, "fechas.modificar"),
   R("GET", /^\/reportes-revision$/, "revision.consultar"),
   R("GET", /^\/reportes-revision\/[^/]+\/historial$/, "revision.consultar"),
-  R("PUT", /^\/reportes-revision\/[^/]+$/, "revision.decidir"),
+  // Decisión definitiva (aprobar u observar). La guardia exige revision.observar, que tiene todo perfil que decide en ambos flujos
+  // (apagado: admin; activo: admin y analista); el manejador exige además revision.decidir (flujo apagado) o revision.aprobar (activo).
+  R("PUT", /^\/reportes-revision\/[^/]+$/, "revision.observar"),
+  R("POST", /^\/reportes-revision\/[^/]+\/preaprobar$/, "revision.preliminar"),
   R("POST", /^\/reportes-revision\/[^/]+\/reabrir$/, "revision.decidir"),
   R("GET", /^\/proyectos$/, "iniciativas.consultar"),
   R("GET", /^\/proyectos\/[^/]+\/docentes$/, "iniciativas.consultar"),
@@ -242,9 +262,19 @@ export function guardiaAdmin(db) {
       const rol = req.user?.rol;
       if (!esAdministrativo(rol)) return res.status(403).json({ error: "No tienes permisos para esta acción" });
       const permiso = permisoDeRuta(req.method, req.path);
-      if (!puede(rol, permiso)) return res.status(403).json({ error: "No tienes permisos para esta acción", permiso });
+      // Fase 4B: sin PROYSOCIAL_FLUJO_PREAPROBACION no se consulta la base (flujos = apagado).
+      const flujos = await flujosActivos(db);
+      req.flujos = flujos;
+      if (!puede(rol, permiso, { flujos })) {
+        // Flujo SOLICITADO con un esquema incompatible: la denegación de una capacidad del flujo se debe al esquema, no al perfil. Se
+        // informa de forma explícita (503), igual que en las decisiones, en lugar de un 403 que ocultaría la causa.
+        if (flujos.preaprobacion_incompatible && permiso in PERMISOS_CON_FLUJO_PREAPROBACION && puede(rol, permiso, { flujos: { preaprobacion: true } })) {
+          return res.status(503).json({ error: "El flujo de preaprobación está solicitado pero el esquema de la base no es compatible", codigo: "FLUJO_ESQUEMA_INCOMPATIBLE" });
+        }
+        return res.status(403).json({ error: "No tienes permisos para esta acción", permiso });
+      }
       // En pruebas públicas los documentos son ficticios (prefijo obligatorio) y R6 debe poder evaluarse: no se retiran sus permisos.
-      req.permisos = permisosEfectivos(rol, { demo: req.demo === true && !demoPruebas() });
+      req.permisos = permisosEfectivos(rol, { demo: req.demo === true && !demoPruebas(), flujos });
       if (tieneAlcanceGlobal(rol)) {
         req.alcance = { global: true };
         return next();

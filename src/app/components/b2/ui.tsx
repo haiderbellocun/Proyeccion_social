@@ -6,13 +6,16 @@ import {
 import { ICerrar } from "./icons";
 
 /* ───────── estados: forma + color + texto ───────── */
-export type Kind = "aprobado" | "revision" | "observado" | "vencido" | "porhacer" | "borrador" | "encurso";
+export type Kind = "aprobado" | "preaprobado" | "revision" | "observado" | "vencido" | "porhacer" | "borrador" | "encurso";
 
 export function EstadoIcon({ kind, size = 14 }: { kind: Kind; size?: number }) {
   const p = { width: size, height: size, viewBox: "0 0 16 16", "aria-hidden": true, className: "b2-ei", focusable: false } as const;
   switch (kind) {
     case "aprobado":
       return (<svg {...p}><circle cx="8" cy="8" r="7" fill="var(--c-bar)" /><path d="M4.8 8.2l2.2 2.2 4.2-4.6" stroke="#fff" strokeWidth="1.7" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>);
+    // Fase 4B: preaprobado = contorno con marca, SIN relleno (el aprobado es un círculo relleno): no se confunden.
+    case "preaprobado":
+      return (<svg {...p}><circle cx="8" cy="8" r="6.2" fill="none" stroke="var(--c-primary)" strokeWidth="1.6" /><path d="M5.2 8.2l1.9 1.9 3.7-4" stroke="var(--c-primary)" strokeWidth="1.6" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>);
     case "revision":
       return (<svg {...p}><circle cx="8" cy="8" r="6.2" fill="none" stroke="var(--c-primary)" strokeWidth="1.6" /><path d="M8 1.8a6.2 6.2 0 010 12.4z" fill="var(--c-primary)" /></svg>);
     case "observado":

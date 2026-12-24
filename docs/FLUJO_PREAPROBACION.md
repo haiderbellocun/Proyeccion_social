@@ -3,9 +3,9 @@
 | | |
 |---|---|
 | Fecha | 22-dic-2026 |
-| Rama | `feat/ajustes-proysocial-diciembre-2026`, sobre `fc87c09` (fase 3) |
-| Estado | **Fase PARCIAL.** Auditoría y diseño completos. La máquina de transiciones está implementada como funciones puras **sin conectar**. **La persistencia requiere una migración (`fase31`) que no se creó ni se ejecutó: pendiente de autorización** (§6) |
-| No cambia | Rutas, permisos efectivos, interfaz, indicadores, API institucional, notificaciones, esquema |
+| Rama | `feat/ajustes-proysocial-diciembre-2026`: 4A en `b7ef846`; **4B** (migración, persistencia e implementación) sobre `b7ef846`, sin commit |
+| Estado | **Fase 4B implementada y probada de extremo a extremo en el entorno local protegido** (bases desechables con fase31). Flujo **apagado por omisión** (`PROYSOCIAL_FLUJO_PREAPROBACION`). fase31 creada con compuerta propia; **no aplicada** en ninguna base persistente ni remota |
+| No cambia (flujo apagado) | Rutas y respuestas existentes, permisos efectivos de la fase 3, interfaz, fórmulas de indicadores, contrato de la API institucional, correos |
 
 ---
 
@@ -106,12 +106,12 @@ preaprobado ⇔ estado_revision = 'enviado' AND preaprobado_envio = num_envios
 | Indicadores | Reglas exigidas por construcción (§9) | Hay que reescribir la clasificación | Igual |
 | Reversión | `DROP COLUMN` con el flujo apagado | Requiere reconvertir los datos | No aplica |
 
-### 3.2 Diagrama del flujo propuesto (flujo habilitado)
+### 3.2 Diagrama del flujo (flujo habilitado)
 
 ```
 borrador ──enviar (docente)──▶ enviado[n] ──preaprobar (pasante, envío n)──▶ preaprobado[n]
    ▲                              │                                             │
-   └──editar / retirar────────────┘ (la preaprobación se invalida)              ├─aprobar (analista, envío n)──▶ aprobado
+   └──retirar (→ borrador) / cambiar la evidencia (sigue enviado[n], vuelve a preliminar)   ├─aprobar (analista, envío n)──▶ aprobado
                                                                                 └─observar (analista, motivo)──▶ observado
 observado ──corregir + reenviar──▶ enviado[n+1]     (la preaprobación[n] queda en el historial y deja de valer)
 aprobado ──reabrir (admin + motivo)──▶ enviado | observado   (se limpia la preaprobación vigente; el historial se conserva)
@@ -130,9 +130,9 @@ vencido: sigue derivado de fechas, sin cambios
 | envío revisado ≠ envío vigente | 409 VERSION_DESACTUALIZADA | 409 VERSION_DESACTUALIZADA | 409 VERSION_DESACTUALIZADA |
 | observar sin motivo | — | — | 400 COMENTARIO_REQUERIDO |
 
-**Con el flujo deshabilitado**, `transicionRevision` delega exactamente en `transicionAdmin` (comprobado caso por caso en las pruebas) y la preaprobación responde 409 FLUJO_DESHABILITADO. Las acciones del docente no cambian: editar un enviado o preaprobado lo devuelve a borrador, y el reenvío crea `n+1`.
+**Con el flujo deshabilitado**, `transicionRevision` delega exactamente en `transicionAdmin` (comprobado caso por caso en las pruebas) y la preaprobación responde 409 FLUJO_DESHABILITADO. Las acciones del docente no cambian: retirar un enviado o preaprobado lo devuelve a borrador; el reenvío crea `n+1`; cambiar la evidencia de un envío preaprobado sin reenviarlo anula la preaprobación (fase 4B, §5).
 
-### 3.4 Matriz de permisos efectivos con el flujo HABILITADO (propuesta)
+### 3.4 Matriz de permisos efectivos con el flujo HABILITADO (implementada)
 
 | Capacidad | Permiso | admin | coordinación | gestor | analista | pasante | docente |
 |---|---|---|---|---|---|---|---|
@@ -140,167 +140,147 @@ vencido: sigue derivado de fechas, sin cambios
 | Preaprobar | `revision.preliminar` | ✔ | — ² | — ² | — | **✔¹** | — |
 | Aprobar definitivamente | `revision.aprobar` (nuevo) | ✔ | — ² | — ² | **✔¹** | — | — |
 | Devolver con observaciones (preaprobado) | `revision.observar` | ✔ | — ² | — ² | **✔¹** | — ³ | — |
-| Reabrir un aprobado | `revision.reabrir` (nuevo; hoy `revision.decidir`) | ✔ | — | — | — | — | — |
+| Reabrir un aprobado (motivo obligatorio) | `revision.decidir` (sin cambios) | ✔ | — | — | — | — | — |
 | Modificar fechas y entregables | `fechas.modificar`, `entregables.modificar` | ✔ | ✔ | ✔¹ | — | — | — |
 
-¹ Con alcance (docentes asignados vigentes) y solo el semestre activo. ² Pendiente de ratificación. ³ Extensión diseñada (`observarSinPreliminar`), apagada.
+¹ Con alcance (docentes asignados vigentes) y solo el semestre activo. ² Fase 3 sin ampliar (ratificación pendiente, §15). ³ Extensión diseñada (`observarSinPreliminar`), apagada.
 
 - **Con el flujo DESHABILITADO** se conserva exactamente la fase 3: solo el administrador decide, sin pasos intermedios.
-- Para no habilitar la aprobación del analista mientras el flujo está apagado, las capacidades nuevas se evalúan como `puede(rol, permiso) && flujoActivo`. La matriz `PERMISOS` sigue siendo una sola; no se crea otro RBAC.
+- Las capacidades nuevas viven en `PERMISOS_CON_FLUJO_PREAPROBACION` (`permisos.js`) y solo se aplican si `flujos.preaprobacion === true` (`puede(rol, permiso, { flujos })`). Con el flujo apagado `revision.preliminar` y `revision.aprobar` no son efectivas para nadie. La matriz sigue siendo una sola; no hay otro RBAC.
 - El administrador técnico respeta las mismas transiciones y no tiene bypass.
-- **Separación de funciones propuesta:** quien preaprueba no aprueba el mismo envío (409 MISMO_REVISOR). Pendiente de ratificación: hoy el administrador tiene ambas capacidades.
+- **Separación de funciones (implementada):** quien preaprueba no aprueba el mismo envío (409 MISMO_REVISOR), por id de usuario (aunque cambie de rol) y sin excepción para el administrador.
 
-## 4. Habilitación controlada
+## 4. Habilitación controlada (implementada)
 
-- **Mecanismo:** no existe una tabla de configuración. Se reutiliza el patrón existente de banderas por variable de entorno del backend (`EMAIL_ENABLED`, `DEMO_ENABLED`, compuertas `PROYSOCIAL_APLICAR_*`).
-- **Variable:** `PROYSOCIAL_FLUJO_PREAPROBACION=true`. Ausente equivale a deshabilitado.
-- **Flujo activo** = variable verdadera **y** columnas de `fase31` presentes (comprobadas con `estadoEsquema`, como en la fase 3) **y** `auditoria_eventos` presente (fase29).
-  - Con la variable activa pero sin el esquema: el flujo sigue apagado y se registra una advertencia. Nunca hay un estado a medias.
-- Se expone al frontend en `/auth/me` como `flujos.preaprobacion`. El backend lo vuelve a comprobar en cada transición.
-- **Desplegar el código no activa nada.** No se define la variable en ningún entorno remoto.
-
-## 5. Transacciones, concurrencia y auditoría (diseño de la conexión)
-
-Una transacción por decisión, en `entregableWorkflowService`:
-
-1. `SELECT … FROM proyecto_entregables WHERE id = $1 FOR UPDATE`. La fila serializa revisores simultáneos y el reenvío del docente.
-2. **Ya dentro de la transacción y con la fila bloqueada:**
-   - se vuelve a autorizar con `autorizarRecurso` (fase 3): usuario activo, permiso, asignación vigente, semestre activo y recurso;
-   - así una revocación que llega entre la carga de la pantalla y la decisión se respeta → 404.
-3. `clasificarRevision` + `transicionRevision` con el `envio_numero` que **envía el cliente**. Ese número se compara con `num_envios` de la fila bloqueada: si difiere, 409 VERSION_DESACTUALIZADA. Esto impide aprobar una evidencia recién modificada o una decisión basada en un estado viejo.
-4. La segunda aprobación concurrente encuentra `aprobado` y queda sin cambios, sin evento duplicado. Una preaprobación duplicada también es idempotente.
-5. `UPDATE` de la fila:
-   - **preaprobar:** `preaprobado_por`, `preaprobado_en = NOW()`, `preaprobado_envio = num_envios`;
-   - **aprobar u observar:** igual que hoy;
-   - **reabrir:** limpia `preaprobado_*`.
-6. `registrarEvento` (`entregable_eventos`, tipo `preaprobacion`, `aprobacion` u `observacion`) con la instantánea de evidencias **y** `auditar` (`auditoria_eventos`, acción `revision.preaprobar`, `revision.aprobar`, `revision.observar` o `revision.reabrir`).
-   - `entidad_id` = id del entregable.
-   - `detalle` = `{rol, docente_id, semestre, plantilla_id, envio_numero, evidencias_ids, estado_anterior, estado_nuevo, comentario/motivo, tipo_revision, correlacion}`.
-   - `correlacion` se toma de `x-request-id` si existe; ya hay un precedente en `integraciones/auditoria.js`.
-7. Si falla cualquier escritura → ROLLBACK. No hay transición sin auditoría.
-
-Observar y reabrir exigen motivo; preaprobar admite un comentario opcional. Nada se borra: las preaprobaciones invalidadas permanecen en ambos historiales.
-
-## 6. Migraciones y compuertas
-
-| Hecho | Detalle |
+| Pieza | Implementación |
 |---|---|
-| Orden del ejecutor | Lista explícita en `scripts/migrate.js`, terminada en `fase30_documento_identidad.sql`. Siguiente número libre: **fase31** |
-| Compuertas | fase28, fase29 y fase30 exigen `PROYSOCIAL_APLICAR_FASE2x`. Sin la variable, el ejecutor **se detiene** en esa migración y no aplica las posteriores |
-| Estado remoto conocido | fase29 y fase30 están pendientes en los entornos remotos (no se consultaron: no se conectó a bases remotas) |
-| Esquema local | `proysocial_test` y las bases aisladas tienen hasta fase30. `app_proyecion` tiene 37 pendientes y **no** se toca |
+| Variable | `PROYSOCIAL_FLUJO_PREAPROBACION` (`true` o `1`). Ausente = apagado. Mismo patrón que `EMAIL_ENABLED`/`DEMO_ENABLED`. Documentada en `backend/.env.example`; **no** se define en ningún `.env` real ni en entornos remotos |
+| Módulo | `backend/src/services/flujoPreaprobacion.js`: `flujoSolicitado`, `esquemaPreaprobacion`, `estadoFlujo`, `flujosActivos`, `exigirFlujoCoherente`, `informarEstadoFlujo` |
+| Comprobación del esquema | `docente_responsables` y `auditoria_eventos` (fase29), registro de fase29 y fase31 en `schema_migrations`, las 3 columnas y las 2 restricciones de fase31. Solo se cachea el resultado compatible; el incompatible se revisa cada 30 s |
+| Sin la variable | **No se consulta la base** para decidir el flujo; ninguna consulta toca columnas de fase31 (compatible con esquemas anteriores: probado en `proysocial_test` y en una base desechable `--sin-fase31`) |
+| Variable + esquema incompatible | **Activación rechazada de forma explícita:** al arrancar se registra «ACTIVACIÓN RECHAZADA…» con lo que falta; `/auth/me` publica `flujos.preaprobacion_incompatible: true`; las decisiones (`PUT`, `POST …/preaprobar`, `POST …/reabrir`) responden **503 `FLUJO_ESQUEMA_INCOMPATIBLE`** (también desde la guardia cuando el permiso denegado es una capacidad del flujo). Las lecturas siguen el comportamiento anterior. Nunca se decide con un flujo distinto del pedido |
+| Variable + esquema compatible | Flujo ACTIVO: capacidades nuevas efectivas, colas nuevas, validación de envío y separación de funciones |
+| Frontend | `/auth/me` → `flujos: { preaprobacion, preaprobacion_incompatible }`; `ProtectedRoute` lo guarda en la sesión; `permisosUi.flujoPreaprobacionActivo/Incompatible`. La interfaz solo decide qué ofrecer: el backend vuelve a validar todo |
 
-**Propuesta exacta, NO creada:** `backend/migrations/fase31_revision_preliminar.sql`.
+Desplegar el código **no** activa nada. Aplicar fase31 **tampoco**: hace falta además la variable.
+
+## 5. Transacciones, concurrencia y auditoría (implementadas)
+
+`decidirRevisionConFlujo` (`entregableWorkflowService.js`), una transacción por decisión:
+
+1. `BEGIN`.
+2. Resolver (sin bloquear) el docente y el semestre del entregable (`relacionDeRecurso`).
+3. **Bloquear `FOR SHARE` las filas de `usuarios` del actor y del docente, ordenadas por id.** El actor debe estar activo y su rol **actual** (no el del token) debe tener el permiso con el flujo activo → si no, 403 `USUARIO_INACTIVO` / `SIN_PERMISO`.
+4. Bloquear el entregable `FOR UPDATE` y comprobar que su docente no cambió (si cambió → 409 `CONFLICTO_CONCURRENTE`).
+5. Perfiles con alcance: semestre activo y asignación **vigente** del tipo de su rol (`docente_responsables`) → si no, 404 (sin revelar existencia).
+6. Clasificar y aplicar `transicionRevision` con el `envio_numero` que envía el cliente → 409 si el envío o el estado cambiaron.
+7. Si el cliente envía `evidencias_ids`, deben coincidir con las evidencias vigentes → 409 `VERSION_DESACTUALIZADA`.
+8. Separación de funciones: aprobar un envío preaprobado por el mismo usuario → 409 `MISMO_REVISOR` (por id: vale aunque haya cambiado de rol; sin excepción para el administrador).
+9. `UPDATE` de la fila; 10. `entregable_eventos`; 11. `auditoria_eventos`; 12. `COMMIT`. Cualquier error → `ROLLBACK` completo.
+
+**Orden global de bloqueos: `usuarios → proyecto_entregables → docente_responsables`.** Es el mismo que ya usaban el envío del docente (`registrarDesdeMatriz`: docente `FOR UPDATE` → entregable `FOR UPDATE`) y la asignación/revocación de responsables (docente `FOR UPDATE` → `docente_responsables`). La primera versión bloqueaba el entregable antes que al docente: un reenvío simultáneo con una decisión podía interbloquearse (40P01). Se corrigió antes de cerrar la fase y la prueba 15 lo cubre.
+
+| Riesgo | Protección | Prueba |
+|---|---|---|
+| Doble preaprobación / doble aprobación | Bloqueo de la fila; la segunda ve el estado nuevo: idéntica → `sin_cambios` (sin escribir); contraria → 409 | 14, 18 |
+| Reenvío o edición concurrente | Bloqueo de la fila + `envio_numero` + `evidencias_ids`; si gana la aprobación, la edición posterior se rechaza; si gana la edición, la aprobación responde 409 | 15 |
+| Revocación concurrente | La decisión espera el bloqueo del docente; después ve la revocación confirmada → 404 | 16 |
+| Usuario desactivado / cambio de rol | Autenticación relee rol y estado en cada petición y la transacción relee la fila bloqueada | 10, 23 |
+| Estado o envío desactualizado / IDOR | `envio_numero` obligatorio, comparación con la fila bloqueada, `autorizarRecurso` + revalidación del alcance | 11, 12, 23 |
+| Fallo de la auditoría | Misma transacción: estado, evento y auditoría se revierten juntos | 17 |
+| Solicitud repetida | Decisión idéntica = `sin_cambios`: sin eventos, auditorías ni avisos duplicados | 18, 27 |
+
+**Edición de evidencia de un envío preaprobado sin reenviar.** «Enviar» sobre un entregable ya `enviado` no incrementa `num_envios`, pero sí puede cambiar los enlaces. Si el envío vigente estaba preaprobado y la evidencia cambió, en la misma transacción del docente se anula la marca (`preaprobado_* = NULL`, vuelve a la cola preliminar) y se registra el evento `edicion_evidencia` con `preaprobacion_invalidada`. La revisión preliminar original sigue en `entregable_eventos` y `auditoria_eventos`. Volver a «enviar» sin cambios no invalida nada.
+
+**Auditoría** (`auditoria_eventos`): `actor_id`, `accion` (`revision.preaprobar | aprobar | observar | reabrir`), `entidad = 'proyecto_entregable'`, `entidad_id`, `creado_en` y `detalle = { rol, docente_id, semestre, plantilla_id, entregable_id, envio_numero, evidencias_ids, estado_anterior, estado_nuevo, tipo_revision (preliminar | definitiva | reapertura), comentario, preaprobacion_previa {envio, por}, correlacion }`. `correlacion` = cabecera `x-request-id` validada (`^[A-Za-z0-9._:-]{1,100}$`). Sin datos personales adicionales; no se borra nada.
+
+## 6. Migración `fase31_revision_preliminar.sql` (creada)
 
 ```sql
--- Fase 31 · Revisión preliminar (preaprobación). Aditiva: no cambia estado_revision ni datos existentes.
 ALTER TABLE proyecto_entregables
-  ADD COLUMN IF NOT EXISTS preaprobado_por   INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS preaprobado_por   INTEGER REFERENCES usuarios(id) ON DELETE RESTRICT,
   ADD COLUMN IF NOT EXISTS preaprobado_en    TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS preaprobado_envio INTEGER;
-
-DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_pe_preaprobacion') THEN
-    ALTER TABLE proyecto_entregables ADD CONSTRAINT chk_pe_preaprobacion CHECK (
-      (preaprobado_en IS NULL AND preaprobado_envio IS NULL AND preaprobado_por IS NULL)
-      OR (preaprobado_en IS NOT NULL AND preaprobado_envio IS NOT NULL AND preaprobado_envio >= 1)
-    );
-  END IF;
-END $$;
-
--- Colas de la bandeja (pendientes de revisión preliminar o definitiva) sin recorrer aprobados históricos.
-CREATE INDEX IF NOT EXISTS idx_pe_revision_en_curso
-  ON proyecto_entregables (estado_revision, preaprobado_envio) WHERE estado_revision = 'enviado';
+-- chk_pe_preaprobacion_completa: los tres NULL o los tres presentes (sin metadatos parciales)
+-- chk_pe_preaprobacion_envio:    preaprobado_envio NULL o entre 1 y num_envios (sin envíos inexistentes)
+CREATE INDEX IF NOT EXISTS idx_pe_revision_en_curso ON proyecto_entregables (estado_revision, preaprobado_envio) WHERE estado_revision = 'enviado';
 ```
 
-- **Tablas afectadas:** solo `proyecto_entregables`: 3 columnas nulas, 1 CHECK y 1 índice parcial. `entregable_eventos` (tipo sin CHECK) y `auditoria_eventos` no cambian.
-- **Dependencias:**
-  - funcional: fase29 (roles analista y pasante, alcance, auditoría);
-  - de orden: va después de fase30 y no se aplica hasta abrir fase29 y fase30;
-  - **se recomienda que fase31 también tenga compuerta** (`PROYSOCIAL_APLICAR_FASE31`): se agrega a `migrationFiles` y `migracionesConCompuerta`;
-  - no se reordenan ni se modifican migraciones aplicadas.
-- **Datos históricos:**
-  - las columnas nacen en NULL;
-  - **ningún aprobado se convierte en preaprobado** y no se crean revisiones preliminares ficticias;
-  - los aprobados conservan su validez y su historial;
-  - los `enviado` pendientes al activar el flujo entran en la cola de revisión preliminar (decisión a ratificar; la alternativa es que el administrador cierre la cola antes de activar).
-- **Reversión segura:**
-  1. Apagar `PROYSOCIAL_APLICAR_FASE31`/`PROYSOCIAL_FLUJO_PREAPROBACION`: el código vuelve al flujo anterior de inmediato y las columnas se ignoran.
-  2. Opcionalmente, `DROP INDEX idx_pe_revision_en_curso; ALTER TABLE proyecto_entregables DROP CONSTRAINT chk_pe_preaprobacion, DROP COLUMN preaprobado_por, DROP COLUMN preaprobado_en, DROP COLUMN preaprobado_envio;` y borrar su fila de `schema_migrations`.
-  - Se pierde solo la marca vigente: el historial completo queda en `entregable_eventos` y `auditoria_eventos`.
-- **Sin interrupción:** primero la migración aditiva (el código actual la ignora); después, el código con la bandera apagada; por último, la activación local y piloto.
+- **Aditiva e idempotente.** No agrega `preaprobado` a `estado_revision`; no modifica migraciones anteriores ni datos; todas las filas existentes quedan con las tres columnas en NULL.
+- **`ON DELETE RESTRICT`** (cambio respecto del borrador 4A, que proponía `SET NULL`): con `SET NULL`, borrar al revisor rompería `chk_pe_preaprobacion_completa`. Además, cada preaprobación escribe un evento con ese actor, y la guarda del historial ya impide borrar usuarios con historial.
+- **Compuerta propia** `PROYSOCIAL_APLICAR_FASE31` (valor exacto `1`). Lista oficial y compuertas en `backend/scripts/migraciones.js` (fuente única para `migrate.js` y las pruebas).
+- **Dependencias:** el ejecutor procesa en orden y se detiene en la primera compuerta cerrada: con fase29 o fase30 pendientes, fase31 **no** se aplica aunque tenga su compuerta (código 3, sin cambios). Sin su compuerta, se detiene en fase31.
+- **Transaccional:** el archivo y su registro en `schema_migrations` van en una transacción; una falla no deja cambios parciales. Una segunda ejecución no duplica nada. `--verificar` corre en `BEGIN READ ONLY`.
+- **Dónde se aplicó:** solo en bases desechables `proysocial_itest_*` (creadas, verificadas por marca y eliminadas por `scripts/test-aislado.js`). **No** en `app_proyecion`, `proysocial_dev`, `proysocial_test` ni Cloud SQL. `proysocial_test` sigue sin fase31 a propósito: es el esquema anterior de compatibilidad.
 
-## 7. Bandeja de revisión (diseño)
+## 7. Bandeja de revisión (implementada en `ReportReview.tsx`)
 
-- La pantalla actual se amplía; no es una aplicación nueva.
-- **Filtro `estado`** con valores derivados: `pendiente_preliminar` (enviado sin preaprobación vigente), `preaprobado`, `observado` y `aprobado`.
-- **Vista por defecto según el perfil:** el pasante ve su cola preliminar y el analista los preaprobados.
-- **Columnas nuevas:** quién preaprobó y cuándo (un solo `LEFT JOIN usuarios`, sin N+1) y los días pendientes de revisión definitiva (`preaprobado_en` contra hoy en Bogotá).
-- **Escuela:** sale de `programas.escuela_id` (fase18) cuando el docente tiene programa. **Programa:** donde esté disponible, sin depender de REQ-07.
-- Se mantienen paginación, búsqueda y filtros.
-- **Botones según el perfil:** el pasante ve «Preaprobar» y nunca «Aprobar»; el analista ve «Aprobar» y «Devolver con observaciones» solo sobre preaprobados; gestor y coordinación no ven decisiones.
-- El cliente envía `envio_numero` con cada decisión.
+- La misma pantalla, sin bandeja paralela. Con el flujo **apagado** no cambia nada (respuesta de la API idéntica, sin campos nuevos).
+- Con el flujo **activo**, la API acepta `estado=pendiente_preliminar | preaprobado` y agrega por ítem `estado_operativo` y `preaprobacion { envio_numero, fecha, revisor, dias_pendiente_definitiva }` (`revisor` solo para quien tiene `revision.preliminar` o `revision.aprobar`; un `LEFT JOIN`, sin N+1).
+- **Colas (chips):** «Revisión preliminar», «Preaprobados · revisión definitiva», «Problema de acceso», «Observados», «Aprobados», «Todos». Cola inicial: pasante → preliminar; analista → preaprobados.
+- **Inspector:** número de envío, revisión preliminar (fecha y revisor autorizado), días pendientes de la decisión definitiva, historial con «Preaprobado · revisión preliminar» y «Aprobado/Observado · revisión definitiva».
+- **Botones:** pasante → «Preaprobar…» (solo en la cola preliminar; comentario opcional); analista → «Aprobar definitivamente…», «Solicitar correcciones…», «No tengo acceso…» (solo sobre preaprobados); gestor y coordinación → solo consulta. El cliente envía `envio_numero` y `evidencias_ids`; ante un 409 recarga la bandeja.
+- Se mantienen paginación, búsqueda, filtros y diseño B2. Aviso explícito si el flujo está solicitado con un esquema incompatible.
 
-## 8. Experiencia del docente (diseño)
+## 8. Experiencia del docente (implementada)
 
-- Etiquetas derivadas (`etiquetaRevisionDocente`, implementada): «Pendiente de envío», «Enviado · en revisión preliminar», «Preaprobado · en revisión definitiva», «Observado» y «Aprobado».
-- Texto de ayuda: «Preaprobado no es una aprobación definitiva».
-- El historial del docente muestra la preaprobación (sin el nombre del pasante, por decidir) y las observaciones.
-- Diseño B2, sin rediseño.
+- Estado derivado (no persistido): «Preaprobado» con icono de contorno con marca y, en el cronograma, barra con textura rayada (el aprobado es relleno sólido); un enviado sin preaprobación se nombra «En revisión preliminar». Con el flujo apagado se ve «En revisión», como antes.
+- Inspector de la matriz: «Preaprobado · fecha — aún falta la revisión definitiva; todavía no cuenta como aprobado».
+- Panel del docente (`EstadoDeEntregable`): «Preaprobado» / «En revisión preliminar».
+- Historial del docente: el evento de preaprobación se muestra **sin** la identidad del pasante (actor y `detalle.preaprobacion.por` se ocultan).
+- Aviso derivado «Reporte preaprobado…» con clave única `preaprobado:<id>:<envío>` (no se duplica).
 
 ## 9. Indicadores canónicos
 
-Con la opción C, un preaprobado **es** `estadoEfectivo = 'enviado'`. Las reglas exigidas se cumplen sin tocar las fórmulas:
+Fórmulas de la fase 2 **sin cambios** (avance real, cumplimiento, consolidados ponderados, semáforo, `no_aplica`, fecha de corte del backend). Un preaprobado es `enviado`: cuenta como reportado y en revisión, no suma avance ni cumplimiento y no se cuenta dos veces (misma fila).
 
-- no incrementa el avance real ni el cumplimiento (solo cuenta aprobado);
-- sí cuenta como reportado (`sqlReportado` y `reportado` lo incluyen);
-- no se duplica (es la misma fila);
-- el semáforo y los consolidados ponderados no cambian;
-- `no_aplica` no cambia.
-
-Cambios **aditivos** del contrato `indicadores` v1:
-
-- `preaprobados`, hoy reservado en `null`, pasa a ser un conteo;
-- `pendientes_revision_preliminar` + `pendientes_revision_definitiva` = `en_revision` (este se conserva).
-
-`emailService` y las notificaciones de vencidos no cambian, porque un preaprobado sigue siendo `enviado`.
+Solo con el flujo activo se agregan conteos internos: `preaprobados` (vigentes), `pendientes_revision_preliminar` y `pendientes_revision_definitiva`, con `preliminar + definitiva = en_revision`. Con el flujo apagado `preaprobados` sigue en `null` y las otras dos claves no aparecen. Probado por integración (prueba 24): misma cifra en seguimiento con el flujo activo y apagado.
 
 ## 10. API institucional
 
-- `estado` **no cambia**: un preaprobado sigue publicándose como `enviado`, y la enumeración `ESTADOS_ENTREGABLE` se mantiene. No hay cambio incompatible.
-- Propuesta aditiva, **pendiente de autorización** porque cambia el contrato publicado:
-  - en el resumen de seguimiento: `preaprobados`, `pendientes_revision_preliminar` y `pendientes_revision_definitiva`;
-  - en el detalle del entregable: `revision_preliminar: { preaprobado: boolean, fecha }`;
-  - **sin** la identidad de quien revisó.
+**Sin cambios de contrato.** El recurso de seguimiento carga la matriz con `preaprobacion: false` y `contratoPublicoMetricas` fuerza `indicadores.preaprobados: null` y retira los conteos internos. `estado` sigue publicándose como `enviado` para un preaprobado. Pruebas: `test/integraciones` (46/46), `integraciones:db` (44/44) y la prueba 25. La propuesta aditiva futura (`revision_preliminar: {preaprobado, fecha}` y conteos agregados, sin identidad del revisor) queda **pendiente de autorización**.
 
-## 11. Notificaciones (diseño)
+## 11. Notificaciones
 
-- Se reutiliza el modelo **derivado** de `GET /docente/:id/notificaciones`: preaprobada, aprobada y observada salen del estado y de las fechas de la fila.
-  - Así no hay duplicados por reintentos ni por concurrencia: no hay inserciones.
-- Para revisores (nueva evidencia enviada o reenviada, preaprobada pendiente de decisión), la cola derivada de la bandeja hace de aviso. No hay correos nuevos.
-- Si se requieren avisos persistentes, una fila de `notificaciones` con `referencia_tipo = 'entregable_evento'` y `referencia_id` = id del evento, insertada en la misma transacción. El bloqueo de fila garantiza un evento por transición.
-- No se envían correos reales en pruebas (`EMAIL_ENABLED` apagado) y no se activan envíos en remoto.
+- **Docente:** el aviso de preaprobación es **derivado** (UNION con clave única y lectura en `notificacion_lecturas`), solo con el flujo activo. Envío, aprobación, observación y reenvío siguen con sus avisos derivados existentes. No hay inserciones: reintentos y concurrencia no duplican (prueba 27).
+- **Revisores:** las colas derivadas de la bandeja (con conteos) son el aviso de envío/reenvío y de preaprobación pendiente.
+- **Sin correos nuevos** ni envíos externos. `EMAIL_ENABLED` sigue apagado en pruebas.
 
-## 12. Pruebas
+## 12. Datos existentes, activación y desactivación
 
-- **Implementadas** (`backend/test/flujoRevision.test.js`, 7 pruebas):
-  - clasificación ligada al envío (9 y 30);
-  - flujo deshabilitado idéntico al anterior (26);
-  - transiciones permitidas (2, 4 y 7);
-  - transiciones prohibidas (5, 11 y el rechazo del 6 en la transición);
-  - versión desactualizada (9 y 16);
-  - idempotencia (15);
-  - reapertura que invalida la preliminar (28);
-  - etiquetas del docente.
-- **Pendientes hasta autorizar fase31** (requieren persistencia): 1-8, 10, 12-14, 17-25, 27 y 29-30 en integración contra PostgreSQL (`proysocial_test` y bases aisladas), y el E2E `roles-ui` con pasante y analista.
+| Momento | Comportamiento (probado) |
+|---|---|
+| Al activar | Aprobados siguen aprobados (fecha intacta; aprobarlos de nuevo = `sin_cambios`); enviados pendientes entran a la cola preliminar; observados y borradores no cambian; ninguna preaprobación ficticia; indicadores sin cambio retroactivo |
+| Decisiones con el flujo apagado | El administrador aprueba u observa como antes; **no** se tocan las columnas `preaprobado_*` (la marca, si existía, se conserva como dato) |
+| Al desactivar | Comportamiento anterior inmediato; metadatos e historial conservados; nada se borra |
+| Al reactivar | Una preaprobación solo vale si `preaprobado_envio = num_envios` y el entregable sigue `enviado`: tras un reenvío, observación o reapertura no se reutiliza. La reapertura limpia la marca aun con el flujo apagado (si las columnas existen) |
 
-## 13. Decisiones institucionales pendientes
+## 13. Pruebas de la fase 4B
 
-1. Autorizar la migración `fase31` (opción C) y su compuerta.
-2. ¿El pasante puede devolver con observaciones desde la revisión preliminar? (Extensión apagada.)
-3. ¿Gestor y coordinación preaprueban, aprueban u observan?
-4. Separación de funciones: ¿quien preaprueba puede aprobar el mismo envío? (Propuesta: no.)
-5. Qué pasa con los `enviado` pendientes al activar el flujo: ¿entran en la cola preliminar o se cierran antes?
-6. ¿El docente ve quién preaprobó?
-7. Campos aditivos en la API institucional.
-8. La calificación numérica sigue sin definir (no se implementa).
+| Suite | Resultado | Casos |
+|---|---|---|
+| `backend/test/preaprobacion.test.js` (unidad) | 8/8 | 2 (compuertas fase29/30/31), 4, 5, 24, 25, 26 |
+| `backend/test/flujoRevision.test.js` (4A) | 7/7 | transiciones |
+| `test/integration/preaprobacion.integration.test.js` — modo completo, base desechable con fase31 (`npm run test:integration:preaprobacion`) | 14/14 | 1, 4, 6–29 |
+| Misma suite — modo compatibilidad: base desechable `--sin-fase31` y `proysocial_test` | 1/1 en cada una | 3, 5, 30 |
+| `e2e/suites/preaprobacion-ui.mjs` (Chrome, base desechable con fase31) | 37/37 | 28, 29, 30 + vista docente, gestor, 390 px |
+
+## 14. Despliegue futuro y reversión (no ejecutados)
+
+1. Aplicar fase29 y fase30 donde sigan pendientes (decisión ya separada).
+2. Desplegar este código con `PROYSOCIAL_FLUJO_PREAPROBACION` **ausente**: comportamiento idéntico al actual, sin consultas a columnas nuevas.
+3. Aplicar fase31 con `PROYSOCIAL_APLICAR_FASE31=1` en una ventana controlada (aditiva; el código la ignora mientras el flujo esté apagado). Verificar con `migrate.js --verificar`.
+4. Asignar pasantes y analistas en Responsables; vaciar o revisar la cola de enviados pendientes si se decide así.
+5. Activar `PROYSOCIAL_FLUJO_PREAPROBACION=true` y reiniciar; confirmar en el registro «Flujo de preaprobación ACTIVO» y en `/auth/me`.
+
+**Reversión:** quitar la variable y reiniciar (inmediato, sin pérdida). No se propone una migración destructiva: las columnas quedan inertes y conservan la marca vigente. Si algún día se retiraran, primero se apaga el flujo y se reinicia, porque el resultado compatible del esquema se cachea por proceso.
+
+## 15. Ratificaciones pendientes
+
+1. Separación de funciones sin excepción para el administrador (implementada así).
+2. Enviados pendientes al activar → cola preliminar (implementado así) o cierre previo de la cola.
+3. El pasante **no** puede devolver con observaciones ni marcar «No tengo acceso» (extensión `observarSinPreliminar` apagada). Consecuencia: un enlace que el pasante no puede abrir no tiene salida en su perfil; debe escalarse al analista o al administrador.
+4. El docente no ve la identidad de quien preaprobó (implementado así).
+5. Gestor y coordinación: solo consulta (fase 3, sin ampliar).
+6. Campos aditivos en la API institucional (propuesta, no publicada).
+7. Calificación numérica: sigue sin definir (no se implementa).

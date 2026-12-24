@@ -34,6 +34,14 @@ export function conteosVacios() {
 }
 
 /**
+ * Fase 4B · Conteos de revisión (clasificación OPERATIVA, aditiva). Existen solo cuando las clasificaciones se calcularon con el flujo de
+ * preaprobación activo (`k.preaprobado` definido); si no, quedan ausentes y el contrato publica `preaprobados: null` como antes.
+ * Partición de en_revision sin duplicados: pendientes_revision_preliminar + pendientes_revision_definitiva = en_revision;
+ * preaprobados = pendientes_revision_definitiva (preaprobados VIGENTES). Ninguno suma al avance real ni al cumplimiento.
+ */
+export const CAMPOS_REVISION = Object.freeze(["preaprobados", "pendientes_revision_preliminar", "pendientes_revision_definitiva"]);
+
+/**
  * Cuenta una lista de clasificaciones (`matrizService.clasificarItem`). Cada entregable cuenta UNA vez (la matriz tiene una fila por
  * docente + plantilla); los reenvíos no suman. Partición sin duplicados: aprobados + en_revision + pendientes + vencidos = programados.
  * `observados` es un estado y queda dentro de pendientes (si no ha vencido) o de vencidos.
@@ -55,6 +63,15 @@ export function contarClasificaciones(clasificaciones) {
       if (k.aprobado) c.exigibles_aprobados += 1;
       if (k.reportado) c.exigibles_reportados += 1;
     }
+    if (k.preaprobado !== undefined) {
+      if (c.preaprobados === undefined) for (const campo of CAMPOS_REVISION) c[campo] = 0;
+      if (k.estado === "enviado") {
+        if (k.preaprobado) {
+          c.preaprobados += 1;
+          c.pendientes_revision_definitiva += 1;
+        } else c.pendientes_revision_preliminar += 1;
+      }
+    }
   }
   return c;
 }
@@ -63,6 +80,10 @@ export function contarClasificaciones(clasificaciones) {
 export function sumarConteos(lista) {
   const total = conteosVacios();
   for (const c of lista) for (const campo of CAMPOS_CONTEO) total[campo] += Number(c?.[campo]) || 0;
+  // Fase 4B: los conteos de revisión se suman solo si alguno de los conjuntos los trae (flujo activo).
+  if (lista.some((c) => c?.preaprobados != null)) {
+    for (const campo of CAMPOS_REVISION) total[campo] = lista.reduce((s, c) => s + (Number(c?.[campo]) || 0), 0);
+  }
   return total;
 }
 
@@ -90,7 +111,7 @@ export function semaforoHistorico(semaforo) {
 
 /**
  * Contrato canónico de indicadores (v1). `contexto`: { semestre, fecha_corte, semana_academica }.
- * Todos los porcentajes son null cuando su denominador es 0. `preaprobados` queda reservado (null) para el flujo de REQ-06.
+ * Todos los porcentajes son null cuando su denominador es 0. `preaprobados` es null salvo con el flujo de preaprobación activo.
  */
 export function indicadoresDesdeConteos(c, contexto = {}) {
   const aplicabilidad = aplicabilidadDe(c);
@@ -112,7 +133,11 @@ export function indicadoresDesdeConteos(c, contexto = {}) {
     observados: c.observados,
     pendientes: c.pendientes,
     vencidos: c.vencidos,
-    preaprobados: null,
+    // Fase 4B: conteo de preaprobados vigentes con el flujo activo; null en cualquier otro caso (contrato v1 sin cambios).
+    preaprobados: c.preaprobados ?? null,
+    ...(c.preaprobados != null
+      ? { pendientes_revision_preliminar: c.pendientes_revision_preliminar, pendientes_revision_definitiva: c.pendientes_revision_definitiva }
+      : {}),
     avance_real_pct: avanceReal,
     avance_esperado_pct: avanceEsperado,
     cumplimiento_pct: cumplimiento,

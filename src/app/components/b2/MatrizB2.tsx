@@ -48,6 +48,9 @@ export interface ItemMatrizB2 {
   url_evidencia: string | null;
   enlace_referencia: string | null;
   comentario_revision?: string | null;
+  /** Fase 4B: solo con el flujo de preaprobación activo (lo calcula el backend; sin la identidad de quien preaprobó). */
+  preaprobado?: boolean;
+  preaprobado_en?: string | null;
   iniciativa_id: number | null;
   iniciativa_titulo: string;
   iniciativa_tipo: string;
@@ -104,8 +107,10 @@ type Visibles = typeof VIS_DEFECTO;
 const SET_COMPACTO: Visibles = { numero: false, iniciativa: false, inicio: false, limite: true, horas: false, estado: true, evidencia: false };
 const NOMBRE_COL: Record<keyof Visibles, string> = { numero: "N.º", iniciativa: "Iniciativa", inicio: "Inicio", limite: "Límite", horas: "Horas", estado: "Estado", evidencia: "Evidencia" };
 
-const KIND_DE: Record<EstatusKey, Kind> = { aprobado: "aprobado", en_revision: "revision", observado: "observado", borrador: "borrador", en_curso: "encurso", no_iniciada: "porhacer" };
-const BAR_DE: Record<EstatusKey, string> = { aprobado: "aprobado", en_revision: "revision", observado: "observado", borrador: "borrador", en_curso: "encurso", no_iniciada: "noiniciado" };
+const KIND_DE: Record<EstatusKey, Kind> = { aprobado: "aprobado", preaprobado: "preaprobado", en_revision: "revision", observado: "observado", borrador: "borrador", en_curso: "encurso", no_iniciada: "porhacer" };
+// Fase 4B: con el flujo activo (el ítem trae `preaprobado`), el enviado sin preaprobación se nombra «En revisión preliminar».
+const etiquetaDe = (k: EstatusKey, i: ItemMatrizB2) => (k === "en_revision" && i.preaprobado === false ? "En revisión preliminar" : ESTATUS_LABEL[k]);
+const BAR_DE: Record<EstatusKey, string> = { aprobado: "aprobado", preaprobado: "preaprobado", en_revision: "revision", observado: "observado", borrador: "borrador", en_curso: "encurso", no_iniciada: "noiniciado" };
 
 interface Filtros { q: string; estatus: EstatusKey | "vencido" | "todos"; mes: string; semana: number; categoria: string }
 const FILTROS_VACIOS: Filtros = { q: "", estatus: "todos", mes: "todos", semana: 0, categoria: "todas" };
@@ -126,7 +131,7 @@ function textoConEnlaces(t: string): ReactNode {
 function useFiltrado(items: ItemMatrizB2[], f: Filtros, semanaNum: number | null) {
   const q = f.q.trim().toLowerCase();
   return useMemo(() => items.filter((i) => {
-    const k = estatusDe(i.estado, i.semana_numero, semanaNum);
+    const k = estatusDe(i.estado, i.semana_numero, semanaNum, i.preaprobado);
     if (f.estatus !== "todos" && (f.estatus === "vencido" ? !i.vencido : k !== f.estatus)) return false;
     if (f.mes !== "todos" && i.mes !== f.mes) return false;
     if (f.semana !== 0 && i.semana_numero !== f.semana) return false;
@@ -162,12 +167,12 @@ function PanelMeses({ filas, activo, onElegir }: { filas: PorMesRow[]; activo: s
 }
 
 /* ───────────────────────── panel de filtros ───────────────────────── */
-function PanelFiltros({ f, setF, meses, semanas, categorias }: { f: Filtros; setF: (f: Filtros) => void; meses: string[]; semanas: number[]; categorias: string[] }) {
+function PanelFiltros({ f, setF, meses, semanas, categorias, conPreaprobacion = false }: { f: Filtros; setF: (f: Filtros) => void; meses: string[]; semanas: number[]; categorias: string[]; conPreaprobacion?: boolean }) {
   return (
     <div className="b2-pop-body">
       <p className="b2-pop-t">Estado</p>
       <label className="b2-chk"><input type="radio" name="b2-estatus" checked={f.estatus === "todos"} onChange={() => setF({ ...f, estatus: "todos" })} />Todos</label>
-      {ESTATUS_ORDEN.map((k) => (
+      {ESTATUS_ORDEN.filter((k) => k !== "preaprobado" || conPreaprobacion).map((k) => (
         <label key={k} className="b2-chk"><input type="radio" name="b2-estatus" checked={f.estatus === k} onChange={() => setF({ ...f, estatus: k })} /><EstadoIcon kind={KIND_DE[k]} size={14} />{ESTATUS_LABEL[k]}</label>
       ))}
       <label className="b2-chk"><input type="radio" name="b2-estatus" checked={f.estatus === "vencido"} onChange={() => setF({ ...f, estatus: "vencido" })} /><EstadoIcon kind="vencido" size={14} />Vencidos</label>
@@ -200,7 +205,8 @@ function PanelFiltros({ f, setF, meses, semanas, categorias }: { f: Filtros; set
 function InspectorEntregable({ item, semanaNum, props, onClose }: { item: ItemMatrizB2; semanaNum: number | null; props: MatrizB2Props; onClose: () => void }) {
   const [verHistorial, setVerHistorial] = useState(false);
   useEffect(() => setVerHistorial(false), [item.id]);
-  const k = estatusDe(item.estado, item.semana_numero, semanaNum);
+  const k = estatusDe(item.estado, item.semana_numero, semanaNum, item.preaprobado);
+  const conFlujo = item.preaprobado !== undefined;
   const evid = evidenciasDe(item);
   const ruta = props.historialRuta(item);
   const tardia = !!(item.fecha_real_entrega && item.fecha_fin_calculada && item.fecha_real_entrega > item.fecha_fin_calculada);
@@ -208,7 +214,14 @@ function InspectorEntregable({ item, semanaNum, props, onClose }: { item: ItemMa
     <div className="b2-insp-c">
       <p className="b2-insp-sup">{catLabel(item.categoria)} · Entregable {etiquetaNumero(item)}</p>
       <h2 className="b2-insp-h">{item.entregable}</h2>
-      <div className="b2-insp-estado b2-acc-fila"><Estado kind={KIND_DE[k]} label={ESTATUS_LABEL[k]} />{item.vencido && <span className="b2-venc-tag">Vencido</span>}{item.tiene_excepcion && <span className="b2-venc-tag" style={{ background: "var(--c-select)", color: "var(--c-primary)" }}>Ajuste individual</span>}</div>
+      <div className="b2-insp-estado b2-acc-fila"><Estado kind={KIND_DE[k]} label={etiquetaDe(k, item)} />{item.vencido && <span className="b2-venc-tag">Vencido</span>}{item.tiene_excepcion && <span className="b2-venc-tag" style={{ background: "var(--c-select)", color: "var(--c-primary)" }}>Ajuste individual</span>}</div>
+      {/* Fase 4B: preaprobado ≠ aprobado. El docente ve la fecha, nunca quién hizo la revisión preliminar. */}
+      {k === "preaprobado" && (
+        <div className="b2-callout"><strong>Preaprobado{item.preaprobado_en ? ` · ${fechaLarga(item.preaprobado_en)}` : ""}</strong><p>La revisión preliminar fue satisfactoria. Aún falta la revisión definitiva: todavía no cuenta como aprobado.</p></div>
+      )}
+      {k === "en_revision" && conFlujo && (
+        <div className="b2-callout"><strong>En revisión preliminar</strong><p>Tu envío espera la revisión preliminar; después pasará a la revisión definitiva.</p></div>
+      )}
       {item.estado === "observado" && item.comentario_revision && (
         <div className="b2-callout"><strong>Observaciones de la revisión</strong><p>{item.comentario_revision}</p></div>
       )}
@@ -383,7 +396,7 @@ function Cronograma(p: VistaProps) {
     return () => ro.disconnect();
   }, []);
 
-  const rank = (i: ItemMatrizB2) => ESTATUS_ORDEN.indexOf(estatusDe(i.estado, i.semana_numero, semanaNum));
+  const rank = (i: ItemMatrizB2) => ESTATUS_ORDEN.indexOf(estatusDe(i.estado, i.semana_numero, semanaNum, i.preaprobado));
   const cmp = useCallback((a: ItemMatrizB2, b: ItemMatrizB2) => {
     const natural = a.semana_numero - b.semana_numero || (a.numero ?? 0) - (b.numero ?? 0) || a.entregable.localeCompare(b.entregable, "es");
     let c = 0;
@@ -533,7 +546,7 @@ function Cronograma(p: VistaProps) {
 
   const style = { "--ppd": `${ppd}px`, "--lw": `${lw}px`, "--w-line": `${ancho}px`, "--wt": `${wt}px` } as CSSProperties;
   const total = items.length;
-  const kindDe = (i: ItemMatrizB2) => estatusDe(i.estado, i.semana_numero, semanaNum);
+  const kindDe = (i: ItemMatrizB2) => estatusDe(i.estado, i.semana_numero, semanaNum, i.preaprobado);
 
   return (
     <>
@@ -556,7 +569,7 @@ function Cronograma(p: VistaProps) {
         </Popover>
         <Popover label="Filtros"
           trigger={({ props }) => (<button type="button" className="b2-btn b2-btn-sm" data-on={p.hayFiltros || undefined} {...props}><IFiltro width={16} height={16} />Filtros</button>)}>
-          {() => <PanelFiltros f={f} setF={setF} meses={p.meses} semanas={p.semanas} categorias={p.categorias} />}
+          {() => <PanelFiltros f={f} setF={setF} meses={p.meses} semanas={p.semanas} categorias={p.categorias} conPreaprobacion={p.items.some((i) => i.preaprobado !== undefined)} />}
         </Popover>
         {p.porMes && p.porMes.length > 0 && (
           <Popover label="Avance por mes"
@@ -639,8 +652,8 @@ function Cronograma(p: VistaProps) {
                       {v.limite && <div className="b2-c b2-c-f" role="gridcell" data-venc={i.vencido || undefined}>{i.fecha_fin_calculada ? fechaCorta(i.fecha_fin_calculada) : "—"}</div>}
                       {v.horas && <div className="b2-c b2-c-h" role="gridcell">{i.horas}</div>}
                       {v.estado && (muyAngosto
-                        ? <div className="b2-c b2-c-e b2-c-e-ico" role="gridcell" title={`${ESTATUS_LABEL[k]}${i.vencido ? " · vencido" : ""}`}><EstadoIcon kind={KIND_DE[k]} size={16} /><span className="b2-sr-only">{ESTATUS_LABEL[k]}{i.vencido ? ", vencido" : ""}</span>{i.vencido && <span className="b2-venc-dot" aria-hidden="true" />}</div>
-                        : <div className="b2-c b2-c-e" role="gridcell"><Estado kind={KIND_DE[k]} label={ESTATUS_LABEL[k]} />{i.vencido && <span className="b2-venc-tag">Vencido</span>}</div>)}
+                        ? <div className="b2-c b2-c-e b2-c-e-ico" role="gridcell" title={`${etiquetaDe(k, i)}${i.vencido ? " · vencido" : ""}`}><EstadoIcon kind={KIND_DE[k]} size={16} /><span className="b2-sr-only">{etiquetaDe(k, i)}{i.vencido ? ", vencido" : ""}</span>{i.vencido && <span className="b2-venc-dot" aria-hidden="true" />}</div>
+                        : <div className="b2-c b2-c-e" role="gridcell"><Estado kind={KIND_DE[k]} label={etiquetaDe(k, i)} />{i.vencido && <span className="b2-venc-tag">Vencido</span>}</div>)}
                       {v.evidencia && (
                         <div className="b2-c b2-c-ev" role="gridcell" onClick={(e) => e.stopPropagation()}>
                           {evid[0] && esHttp(evid[0]) ? <a href={evid[0]} target="_blank" rel="noopener noreferrer" aria-label={`Abrir evidencia de ${i.entregable}`}>{evid.length > 1 ? `${evid.length} enlaces` : "Abrir"}</a>
@@ -751,7 +764,7 @@ function Lista(p: VistaProps) {
   const ETI = modo === "semana"
     ? <><strong>Semana {sem}</strong><span>{fechaCorta(addDays(calendario.inicio, d0))} – {fechaCorta(addDays(calendario.inicio, d1))}</span></>
     : <><strong>{mesesCal[mes].label.replace(/^./, (c) => c.toUpperCase())}</strong><span>{fechaCorta(addDays(calendario.inicio, d0))} – {fechaCorta(addDays(calendario.inicio, d1))}</span></>;
-  const kindDe = (i: ItemMatrizB2) => estatusDe(i.estado, i.semana_numero, semanaNum);
+  const kindDe = (i: ItemMatrizB2) => estatusDe(i.estado, i.semana_numero, semanaNum, i.preaprobado);
   return (
     <div className="b2-ml">
       <div className="b2-ml-bar">
@@ -774,7 +787,7 @@ function Lista(p: VistaProps) {
           <label className="b2-tb-search b2-ml-s"><IBuscar width={15} height={15} /><input value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} placeholder="Buscar entregable" aria-label="Buscar en la matriz" /></label>
           <Popover align="right" label="Filtros"
             trigger={({ props }) => (<button type="button" className="b2-btn" data-on={p.hayFiltros || undefined} {...props}><IFiltro width={16} height={16} />Filtros</button>)}>
-            {() => <PanelFiltros f={f} setF={setF} meses={p.meses} semanas={p.semanas} categorias={p.categorias} />}
+            {() => <PanelFiltros f={f} setF={setF} meses={p.meses} semanas={p.semanas} categorias={p.categorias} conPreaprobacion={p.items.some((i) => i.preaprobado !== undefined)} />}
           </Popover>
           {p.porMes && p.porMes.length > 0 && (
             <Popover align="right" label="Avance por mes"
@@ -803,7 +816,7 @@ function Lista(p: VistaProps) {
                 <span className="b2-ml-ic"><EstadoIcon kind={KIND_DE[k]} size={18} /></span>
                 <span className="b2-ml-t">
                   <span className="b2-ml-n">{i.entregable}</span>
-                  <span className="b2-ml-e"><Estado kind={KIND_DE[k]} label={ESTATUS_LABEL[k]} />{i.vencido && <span className="b2-venc-tag">Vencido</span>}{evid.length > 0 && <span className="b2-ml-ev">{evid.length} {evid.length === 1 ? "enlace" : "enlaces"}</span>}</span>
+                  <span className="b2-ml-e"><Estado kind={KIND_DE[k]} label={etiquetaDe(k, i)} />{i.vencido && <span className="b2-venc-tag">Vencido</span>}{evid.length > 0 && <span className="b2-ml-ev">{evid.length} {evid.length === 1 ? "enlace" : "enlaces"}</span>}</span>
                   <span className="b2-ml-m">{etiquetaNumero(i)} · {i.iniciativa_titulo || i.fase}</span>
                 </span>
                 <span className="b2-ml-f" data-venc={i.vencido || undefined}><span className="b2-ml-fl">Límite</span>{i.fecha_fin_calculada ? fechaCorta(i.fecha_fin_calculada) : "—"}</span>

@@ -49,7 +49,7 @@ async function recorrerPoblacion(ctx, { semestre, f, hoy, lote = LOTE_AGREGADOS 
   for (;;) {
     const ids = await idsDocentes(ctx.db, { semestre, f, desde, limite: lote });
     if (!ids.length) return;
-    const entradas = await loadMatrixForDocentes(ctx.db, { semestre, docenteIds: ids, hoy });
+    const entradas = await loadMatrixForDocentes(ctx.db, { preaprobacion: false, semestre, docenteIds: ids, hoy });
     entradas.sort((a, b) => a.docente.id - b.docente.id);
     await alLote(entradas);
     if (ids.length < lote) return;
@@ -66,7 +66,15 @@ const compacto = (it) => ({
  * Igual que /admin/seguimiento (misma función, matrizService.metricasConNulos): porcentajes null cuando no hay ítems. Fase 2: agrega, sin
  * quitar campos, `pendientes` y el contrato canónico `indicadores` (avance real/esperado, cumplimiento, brecha, semáforo, aplicabilidad).
  */
-const metricas = (items, hoy, calendario = null) => metricasConNulos(items, hoy, contextoCorte(calendario, hoy));
+// Fase 4B · Adaptador institucional: el contrato publicado NO cambia. La API carga la matriz sin datos de preaprobación (preaprobacion: false)
+// y, como defensa adicional, retira cualquier campo de revisión interno y publica `preaprobados: null` (v1). Exponer la preaprobación
+// requiere una decisión aparte (docs/FLUJO_PREAPROBACION.md §10).
+export const contratoPublicoMetricas = (m) => {
+  if (!m?.indicadores) return m;
+  const { pendientes_revision_preliminar: _p, pendientes_revision_definitiva: _d, ...indicadores } = m.indicadores;
+  return { ...m, indicadores: { ...indicadores, preaprobados: null } };
+};
+const metricas = (items, hoy, calendario = null) => contratoPublicoMetricas(metricasConNulos(items, hoy, contextoCorte(calendario, hoy)));
 
 async function semestreDe(ctx, codigo) {
   const s = await resolverSemestre(ctx.db, codigo);
@@ -167,7 +175,7 @@ export function routerSeguimiento(ctx) {
         for (;;) {
           const ids = await idsDocentes(ctx.db, { semestre: s.codigo, f, desde: docDesde, limite: lote });
           if (!ids.length) break;
-          const entradas = await loadMatrixForDocentes(ctx.db, { semestre: s.codigo, docenteIds: ids, hoy });
+          const entradas = await loadMatrixForDocentes(ctx.db, { preaprobacion: false, semestre: s.codigo, docenteIds: ids, hoy });
           entradas.sort((a, b) => a.docente.id - b.docente.id);
           for (const e of entradas) {
             const items = [...e.items].sort((a, b) => a.plantilla_id - b.plantilla_id);
@@ -200,7 +208,7 @@ export function routerSeguimiento(ctx) {
       lector(req.query, []);
       const m = String(req.params.id).match(/^([1-9]\d{0,9}):([1-9]\d{0,9})$/);
       if (!m) throw invalido("filtro_invalido", "El id de un entregable es «docente_id:plantilla_id».");
-      const [entrada] = await loadMatrixForDocentes(ctx.db, { docenteId: Number(m[1]), docenteIds: [Number(m[1])], hoy: hoyBogota() });
+      const [entrada] = await loadMatrixForDocentes(ctx.db, { preaprobacion: false, docenteId: Number(m[1]), docenteIds: [Number(m[1])], hoy: hoyBogota() });
       const it = entrada?.items.find((x) => x.plantilla_id === Number(m[2]));
       if (!it) throw new ErrorApi(404, "no_encontrado", "El entregable no existe en la matriz vigente del docente.");
       enviarUno(ctx, res, entregableInstitucional(entrada.docente, it), { semestre: entrada.docente.semestre });
@@ -263,7 +271,7 @@ export function routerSeguimiento(ctx) {
         const ids = await idsDocentes(ctx.db, { semestre: s.codigo, f, desde: desde ?? 0, limite: limite + 1 });
         hayMas = ids.length > limite;
         const pagina = ids.slice(0, limite);
-        const entradas = pagina.length ? await loadMatrixForDocentes(ctx.db, { semestre: s.codigo, docenteIds: pagina, hoy }) : [];
+        const entradas = pagina.length ? await loadMatrixForDocentes(ctx.db, { preaprobacion: false, semestre: s.codigo, docenteIds: pagina, hoy }) : [];
         entradas.sort((a, b) => a.docente.id - b.docente.id);
         filas = entradas.map((e) => ({
           docente: { id: idTexto(e.docente.id), nombre_completo: e.docente.nombre || null },

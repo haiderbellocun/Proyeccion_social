@@ -8,10 +8,10 @@ import { useLocation, useNavigate } from "react-router";
 import { type EvidenciaEnlace } from "../components/EnlaceEvidencia";
 import { IBuscar, IChevR, IFiltro, IRevision } from "../components/b2/icons";
 import { EnlacesB2, fechaCortaBogota, HistorialB2, VersionesAnteriores } from "../components/b2/evidencia-ui";
-import { Dl, enControl, Estado, Inspector, Popover } from "../components/b2/ui";
+import { Dl, enControl, Estado, Inspector, Popover, type Kind } from "../components/b2/ui";
 import { useMedia } from "../components/b2/matriz-util";
 import { API_BASE, apiFetch as fetch } from "../config/api";
-import { puedeHacer } from "../config/permisosUi";
+import { flujoPreaprobacionActivo, flujoPreaprobacionIncompatible, puedeHacer } from "../config/permisosUi";
 import { notify } from "../lib/notify";
 import { formatDateTimeBogota } from "../lib/date";
 import { etiquetaSemestre, leerSemestres, semestresAutorizados, type SemestreDetalle } from "../lib/semestreConsulta";
@@ -50,9 +50,12 @@ type ReportItem = {
   diasEnEspera: number | null;
   comentarioRevision: string;
   revisadoEn: string | null;
+  /** Fase 4B (solo con el flujo de preaprobación activo): estado operativo derivado por el backend y revisión preliminar vigente. */
+  operativo: "pendiente_preliminar" | "preaprobado" | null;
+  preaprobacion: { envio: number; fecha: string | null; revisor: string | null; dias: number | null } | null;
 };
 
-type EstadoFiltro = "enviado" | "observado" | "sin_acceso" | "aprobado" | "todos";
+type EstadoFiltro = "enviado" | "pendiente_preliminar" | "preaprobado" | "observado" | "sin_acceso" | "aprobado" | "todos";
 const ESTADOS_BANDEJA: { id: EstadoFiltro; label: string }[] = [
   { id: "enviado", label: "Pendientes de revisión" },
   { id: "sin_acceso", label: "Problema de acceso" },
@@ -60,11 +63,35 @@ const ESTADOS_BANDEJA: { id: EstadoFiltro; label: string }[] = [
   { id: "aprobado", label: "Aprobados" },
   { id: "todos", label: "Todos" },
 ];
+// Fase 4B: con el flujo activo, «Pendientes» se divide en las dos colas (preliminar y definitiva). Misma bandeja, mismos filtros.
+const ESTADOS_BANDEJA_FLUJO: { id: EstadoFiltro; label: string }[] = [
+  { id: "pendiente_preliminar", label: "Revisión preliminar" },
+  { id: "preaprobado", label: "Preaprobados · revisión definitiva" },
+  { id: "sin_acceso", label: "Problema de acceso" },
+  { id: "observado", label: "Observados" },
+  { id: "aprobado", label: "Aprobados" },
+  { id: "todos", label: "Todos" },
+];
+/** Cola inicial por perfil: el pasante empieza por la revisión preliminar y el analista por los preaprobados. */
+const colaInicial = (): EstadoFiltro => {
+  const u = readCurrentUser();
+  if (!flujoPreaprobacionActivo(u)) return "enviado";
+  return puedeHacer(u, "aprobarRevision") && !puedeHacer(u, "preaprobarRevision") ? "preaprobado" : "pendiente_preliminar";
+};
 
-type AdminMetricas = { resumen?: { pendientes?: number; con_observaciones?: number; aprobados?: number } };
-type Accion = "approve" | "adjust" | "no_access";
+type AdminMetricas = { resumen?: { pendientes?: number; con_observaciones?: number; aprobados?: number; preliminar?: number; preaprobados?: number } };
+type Accion = "approve" | "adjust" | "no_access" | "preapprove";
 
 const espera = (d: number | null) => (d == null ? "—" : d === 0 ? "Hoy" : `${d} d`);
+
+/** Estado visible de un entregable de la bandeja. Fase 4B: «Preaprobado» (contorno con marca) nunca se confunde con «Aprobado». */
+function estadoVisible(r: ReportItem, inspector: boolean): { kind: Kind; label: string } {
+  if (r.status === "approved") return { kind: "aprobado", label: "Aprobado" };
+  if (r.status === "review") return { kind: "observado", label: r.problemaAcceso ? "Sin acceso" : "Observado" };
+  if (r.operativo === "preaprobado") return { kind: "preaprobado", label: "Preaprobado" };
+  if (r.operativo === "pendiente_preliminar") return { kind: "revision", label: inspector && r.esReenvio ? "Reenvío · revisión preliminar" : "Revisión preliminar" };
+  return { kind: "revision", label: inspector && r.esReenvio ? "Reenvío por revisar" : "Por revisar" };
+}
 
 export default function ReportReview() {
   const navigate = useNavigate();
@@ -84,7 +111,9 @@ export default function ReportReview() {
   const [cursor, setCursor] = useState(0);
   const siguienteSel = useRef<number | null>(null);
 
-  const [estadoFiltro, setEstadoFiltro] = useState<EstadoFiltro>("enviado");
+  const flujo = flujoPreaprobacionActivo(readCurrentUser());
+  const estadosBandeja = flujo ? ESTADOS_BANDEJA_FLUJO : ESTADOS_BANDEJA;
+  const [estadoFiltro, setEstadoFiltro] = useState<EstadoFiltro>(colaInicial);
   const [selectedSchool, setSelectedSchool] = useState("Todas");
   const [selectedProgram, setSelectedProgram] = useState("Todos");
   const [selectedTeacher, setSelectedTeacher] = useState("Todos");
@@ -109,7 +138,17 @@ export default function ReportReview() {
     try {
       let datos: AdminMetricas;
       // Perfiles sin vista global (gestor, analista): los conteos salen de su propia bandeja, que el servidor ya limita a sus docentes.
-      if (selectedSemester === "Todos" || !puede(readCurrentUser(), "panel.global")) {
+      // Fase 4B: con el flujo activo, las dos colas también salen de la bandeja (mismas consultas que la lista).
+      if (flujo) {
+        const sem = selectedSemester === "Todos" ? "" : `&semestre=${encodeURIComponent(selectedSemester)}`;
+        const total = async (estado: string) => {
+          const res = await fetch(`${API_BASE_URL}/admin/reportes-revision?estado=${estado}&page=1&limit=1${sem}`);
+          if (!res.ok) throw new Error("Error al cargar los conteos");
+          return Number((await res.json()).pagination?.total ?? 0);
+        };
+        const [preliminar, preaprobados, con_observaciones, aprobados] = await Promise.all([total("pendiente_preliminar"), total("preaprobado"), total("observado"), total("aprobado")]);
+        datos = { resumen: { pendientes: preliminar + preaprobados, preliminar, preaprobados, con_observaciones, aprobados } } as AdminMetricas;
+      } else if (selectedSemester === "Todos" || !puede(readCurrentUser(), "panel.global")) {
         const sem = selectedSemester === "Todos" ? "" : `&semestre=${encodeURIComponent(selectedSemester)}`;
         const total = async (estado: string) => {
           const res = await fetch(`${API_BASE_URL}/admin/reportes-revision?estado=${estado}&page=1&limit=1${sem}`);
@@ -127,7 +166,7 @@ export default function ReportReview() {
     } catch {
       if (mia === solicitudMetricas.current) setMetricas(null);
     }
-  }, [selectedSemester]);
+  }, [selectedSemester, flujo]);
 
   useEffect(() => {
     (async () => {
@@ -213,6 +252,10 @@ export default function ReportReview() {
           diasEnEspera: r.dias_en_espera != null ? Number(r.dias_en_espera) : null,
           comentarioRevision: String(r.comentario_revision ?? ""),
           revisadoEn: r.revisado_en ?? null,
+          operativo: r.estado_operativo === "preaprobado" || r.estado_operativo === "pendiente_preliminar" ? r.estado_operativo : null,
+          preaprobacion: r.preaprobacion
+            ? { envio: Number(r.preaprobacion.envio_numero), fecha: r.preaprobacion.fecha ?? null, revisor: r.preaprobacion.revisor ?? null, dias: r.preaprobacion.dias_pendiente_definitiva != null ? Number(r.preaprobacion.dias_pendiente_definitiva) : null }
+            : null,
         }));
         setReports(mapped);
         // Selección tras cargar: enlace de una notificación o siguiente entregable tras una decisión
@@ -244,7 +287,10 @@ export default function ReportReview() {
     .flatMap((p) => p.teachers.map((t) => t.fullName));
 
   const resumen = metricas?.resumen ?? {};
-  const cuentas: Partial<Record<EstadoFiltro, number>> = { enviado: Number(resumen.pendientes ?? 0), observado: Number(resumen.con_observaciones ?? 0), aprobado: Number(resumen.aprobados ?? 0) };
+  const cuentas: Partial<Record<EstadoFiltro, number>> = {
+    enviado: Number(resumen.pendientes ?? 0), observado: Number(resumen.con_observaciones ?? 0), aprobado: Number(resumen.aprobados ?? 0),
+    ...(flujo ? { pendiente_preliminar: Number(resumen.preliminar ?? 0), preaprobado: Number(resumen.preaprobados ?? 0) } : {}),
+  };
   const nFiltros = [selectedSchool !== "Todas", selectedProgram !== "Todos", selectedTeacher !== "Todos", selectedSemester !== "Todos", !!desde, !!hasta].filter(Boolean).length;
   const limpiarFiltros = () => { setSelectedSchool("Todas"); setSelectedProgram("Todos"); setSelectedTeacher("Todos"); setSelectedSemester("Todos"); setDesde(""); setHasta(""); setBusqueda(""); setBusquedaAplicada(""); };
 
@@ -259,21 +305,32 @@ export default function ReportReview() {
       return false;
     }
     try {
-      const res = await fetch(`${API_BASE_URL}/admin/reportes-revision/${report.id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          estado_revision: action === "approve" ? "aprobado" : "observado",
-          comentario_revision: comentario.trim() || null,
-          ...(action === "no_access" ? { motivo: "sin_acceso", evidencias_afectadas: report.links.map((l) => l.id) } : {}),
-        }),
-      });
+      // Fase 4B: con el flujo activo se envía la versión revisada (número de envío y evidencias vigentes); el backend responde 409 si cambió.
+      const version = flujo ? { envio_numero: report.numEnvios, evidencias_ids: report.links.map((l) => l.id) } : {};
+      const res = action === "preapprove"
+        ? await fetch(`${API_BASE_URL}/admin/reportes-revision/${report.id}/preaprobar`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...version, comentario: comentario.trim() }),
+          })
+        : await fetch(`${API_BASE_URL}/admin/reportes-revision/${report.id}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              estado_revision: action === "approve" ? "aprobado" : "observado",
+              comentario_revision: comentario.trim() || null,
+              ...version,
+              ...(action === "no_access" ? { motivo: "sin_acceso", evidencias_afectadas: report.links.map((l) => l.id) } : {}),
+            }),
+          });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         notify.fromError(data, "No se pudo guardar la revisión.");
+        // Versión o estado desactualizados: se recarga la bandeja para decidir sobre lo vigente.
+        if (res.status === 409) setRecarga((n) => n + 1);
         return false;
       }
-      notify.success({ approve: "Reporte aprobado", adjust: "Correcciones solicitadas", no_access: "Se pidió al docente corregir los permisos del enlace" }[action]);
+      notify.success({ approve: flujo ? "Aprobación definitiva registrada" : "Reporte aprobado", adjust: "Correcciones solicitadas", no_access: "Se pidió al docente corregir los permisos del enlace", preapprove: "Revisión preliminar registrada: queda pendiente la revisión definitiva" }[action]);
       const i = reports.findIndex((r) => r.id === report.id);
       siguienteSel.current = reports[i + 1]?.id ?? reports[i - 1]?.id ?? null;
       setRecarga((n) => n + 1);
@@ -324,7 +381,7 @@ export default function ReportReview() {
     else if (e.key === "Escape" && sel != null) setSel(null);
   };
 
-  const estadoDe = (r: ReportItem) => (r.status === "approved" ? { kind: "aprobado" as const, label: "Aprobado" } : r.status === "review" ? { kind: "observado" as const, label: r.problemaAcceso ? "Sin acceso" : "Observado" } : { kind: "revision" as const, label: "Por revisar" });
+  const estadoDe = (r: ReportItem) => estadoVisible(r, false);
   const evidenciasCelda = (r: ReportItem) => {
     const n = r.links.length;
     if (n > 0) return <span className="b2-ev-n">{n} {n === 1 ? "enlace" : "enlaces"}</span>;
@@ -334,8 +391,10 @@ export default function ReportReview() {
 
   const vacio = loadingReports
     ? "Cargando entregables…"
-    : estadoFiltro === "enviado"
+    : estadoFiltro === "enviado" || estadoFiltro === "pendiente_preliminar"
     ? "No hay entregables pendientes de revisión con estos filtros. Los observados reaparecen aquí cuando el docente los reenvía."
+    : estadoFiltro === "preaprobado"
+    ? "No hay entregables preaprobados pendientes de revisión definitiva con estos filtros."
     : "No hay entregables con estos filtros.";
 
   return (
@@ -345,12 +404,15 @@ export default function ReportReview() {
           <div className="b2-mx-top">
             <div>
               <h1 className="b2-mx-t"><IRevision width={20} height={20} />Revisión de reportes</h1>
-              <p className="b2-mx-s">{total} entregable{total !== 1 ? "s" : ""} · {ESTADOS_BANDEJA.find((x) => x.id === estadoFiltro)?.label.toLowerCase()}{metricas ? ` · ${cuentas.enviado} pendientes · ${cuentas.observado} con ajustes en proceso · ${cuentas.aprobado} aprobados` : ""}</p>
+              <p className="b2-mx-s">{total} entregable{total !== 1 ? "s" : ""} · {estadosBandeja.find((x) => x.id === estadoFiltro)?.label.toLowerCase()}{metricas ? (flujo ? ` · ${cuentas.pendiente_preliminar} en revisión preliminar · ${cuentas.preaprobado} preaprobados · ${cuentas.observado} observados · ${cuentas.aprobado} aprobados` : ` · ${cuentas.enviado} pendientes · ${cuentas.observado} con ajustes en proceso · ${cuentas.aprobado} aprobados`) : ""}</p>
             </div>
           </div>
 
+          {flujoPreaprobacionIncompatible(readCurrentUser()) && (
+            <div className="b2-alert" role="alert"><span>El flujo de preaprobación está solicitado pero la base no es compatible: las decisiones están bloqueadas hasta que el administrador técnico lo corrija.</span></div>
+          )}
           <div className="b2-chips b2-chips-flush" role="group" aria-label="Estado de los entregables">
-            {ESTADOS_BANDEJA.map((e) => (
+            {estadosBandeja.map((e) => (
               <button key={e.id} type="button" className="b2-chip" data-on={estadoFiltro === e.id || undefined} aria-pressed={estadoFiltro === e.id} onClick={() => setEstadoFiltro(e.id)}>
                 {e.label}{cuentas[e.id] != null ? <b>{cuentas[e.id]}</b> : null}
               </button>
@@ -455,12 +517,12 @@ export default function ReportReview() {
                     <span role="cell" className="b2-tt" title={`${r.teacher} · ${r.email}`}>{r.teacher}</span>
                     <span role="cell" className="b2-cola-t">
                       <span className="b2-tt" title={r.activity}>{r.activity}</span>
-                      <span className="b2-sub">{r.semana != null ? `S${r.semana}` : ""}{r.esReenvio ? ` · reenvío (${r.numEnvios} envíos)` : ""}{compacto ? ` · ${r.project}` : ""}</span>
+                      <span className="b2-sub">{r.semana != null ? `S${r.semana}` : ""}{r.esReenvio ? ` · reenvío (${r.numEnvios} envíos)` : flujo && r.numEnvios > 0 ? ` · envío ${r.numEnvios}` : ""}{compacto ? ` · ${r.project}` : ""}</span>
                     </span>
                     {!compacto && <span role="cell" className="b2-tt" title={r.project}>{r.project}</span>}
                     {!compacto && <span role="cell" className="b2-tt" title={r.program}>{r.program}</span>}
                     {!compacto && <span role="cell" className="b2-fch">{fechaCortaBogota(r.ultimoEnvio)}</span>}
-                    <span role="cell" className="b2-c-num" data-alerta={(r.status === "pending" && (r.diasEnEspera ?? 0) >= 5) || undefined}>{r.status === "pending" ? espera(r.diasEnEspera) : "—"}</span>
+                    <span role="cell" className="b2-c-num" data-alerta={(r.status === "pending" && (r.diasEnEspera ?? 0) >= 5) || undefined} title={r.preaprobacion ? "Días desde la preaprobación (pendiente de revisión definitiva)" : undefined}>{r.status === "pending" ? espera(r.preaprobacion ? r.preaprobacion.dias : r.diasEnEspera) : "—"}</span>
                     <span role="cell"><Estado kind={est.kind} label={est.label} /></span>
                     <span role="cell">{evidenciasCelda(r)}</span>
                   </div>
@@ -493,7 +555,14 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
   const [enviandoMsg, setEnviandoMsg] = useState(false);
   const [verMsg, setVerMsg] = useState(false);
   useEffect(() => { setModo(null); setComentario(""); setMensaje(""); setVerMsg(false); }, [r.id]);
-  const est = r.status === "approved" ? { kind: "aprobado" as const, label: "Aprobado" } : r.status === "review" ? { kind: "observado" as const, label: r.problemaAcceso ? "Sin acceso" : "Observado" } : { kind: "revision" as const, label: r.esReenvio ? "Reenvío por revisar" : "Por revisar" };
+  const est = estadoVisible(r, true);
+  // Fase 4B: acciones según el flujo y el permiso efectivo (la interfaz solo decide qué ofrecer; el backend vuelve a validar todo).
+  const u = readCurrentUser();
+  const flujo = flujoPreaprobacionActivo(u);
+  const puedePre = flujo && r.operativo === "pendiente_preliminar" && puedeHacer(u, "preaprobarRevision");
+  const puedeAprobar = flujo ? r.operativo === "preaprobado" && puedeHacer(u, "aprobarRevision") : puedeHacer(u, "decidirRevision");
+  const puedeObservar = flujo ? r.operativo === "preaprobado" && puedeHacer(u, "observarRevision") : puedeHacer(u, "observarRevision");
+  const hayAcciones = puedePre || puedeAprobar || puedeObservar;
 
   const confirmar = async () => {
     if (!modo) return;
@@ -528,6 +597,11 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
         ["Semana", r.semana != null ? `S${r.semana}${r.semestre ? ` · ${r.semestre}` : ""}` : "—"],
         ["Escuela", r.school],
         ["Enviado", r.ultimoEnvio ? formatDateTimeBogota(r.ultimoEnvio) : "—"],
+        ...(flujo && r.status === "pending" ? [
+          ["Envío", r.numEnvios > 0 ? `N.º ${r.numEnvios}` : "—"],
+          ["Revisión preliminar", r.preaprobacion ? `${r.preaprobacion.fecha ? formatDateTimeBogota(r.preaprobacion.fecha) : "Registrada"}${r.preaprobacion.revisor ? ` · ${r.preaprobacion.revisor}` : ""}` : "Pendiente"],
+          ["Pendiente de decisión definitiva", r.preaprobacion?.dias != null ? (r.preaprobacion.dias === 0 ? "Desde hoy" : `${r.preaprobacion.dias} ${r.preaprobacion.dias === 1 ? "día" : "días"}`) : "—"],
+        ] as [string, string][] : []),
         ["En espera", r.status === "pending" && r.diasEnEspera != null ? (r.diasEnEspera === 0 ? "Enviado hoy" : `${r.diasEnEspera} ${r.diasEnEspera === 1 ? "día" : "días"}`) : "—"],
         ["Avance reportado", `${r.progress}%`],
         ["Horas", `${r.horas} h`],
@@ -535,29 +609,50 @@ function InspectorRevision({ r, onClose, onDecidir, onNotificar, onMatriz }: {
       ]} />
       <HistorialB2 ruta={`/admin/reportes-revision/${r.id}/historial`} clave={`${r.id}-${r.status}-${r.numEnvios}`} />
 
-      {r.status === "pending" && !puedeHacer(readCurrentUser(), "decidirRevision") && !puedeHacer(readCurrentUser(), "observarRevision") ? (
+      {r.status === "pending" && !hayAcciones ? (
         <div className="b2-decision">
-          <p className="b2-decision-t">Solo consulta</p>
-          <p className="b2-decision-n">Tu perfil puede ver este entregable y su historial, pero la decisión (aprobar u observar) corresponde a quien tenga esa atribución.</p>
+          {flujo && r.operativo === "pendiente_preliminar" ? (<>
+            <p className="b2-decision-t">Pendiente de revisión preliminar</p>
+            <p className="b2-decision-n">{puedeHacer(u, "aprobarRevision") ? "La aprobación definitiva exige primero una revisión preliminar satisfactoria de este envío." : "Tu perfil puede ver este entregable y su historial; la revisión preliminar corresponde a quien tenga esa atribución."}</p>
+          </>) : flujo && r.operativo === "preaprobado" ? (<>
+            <p className="b2-decision-t">Preaprobado · pendiente de revisión definitiva</p>
+            <p className="b2-decision-n">La revisión preliminar fue satisfactoria. La aprobación definitiva o la devolución con observaciones corresponden a quien tenga esa atribución.</p>
+          </>) : (<>
+            <p className="b2-decision-t">Solo consulta</p>
+            <p className="b2-decision-n">Tu perfil puede ver este entregable y su historial, pero la decisión (aprobar u observar) corresponde a quien tenga esa atribución.</p>
+          </>)}
         </div>
       ) : r.status === "pending" ? (
         <div className="b2-decision">
           {modo === null && (
             <>
-              <p className="b2-decision-t">Decisión</p>
+              <p className="b2-decision-t">{puedePre ? "Revisión preliminar" : flujo ? "Revisión definitiva" : "Decisión"}</p>
               <div className="b2-acc-fila" style={{ marginTop: 10 }}>
-                {puedeHacer(readCurrentUser(), "decidirRevision") && <button type="button" className="b2-btn b2-btn-primary" onClick={() => setModo("approve")}>Aprobar…</button>}
-                {puedeHacer(readCurrentUser(), "observarRevision") && <>
+                {puedePre && <button type="button" className="b2-btn b2-btn-primary" onClick={() => setModo("preapprove")}>Preaprobar…</button>}
+                {puedeAprobar && <button type="button" className="b2-btn b2-btn-primary" onClick={() => setModo("approve")}>{flujo ? "Aprobar definitivamente…" : "Aprobar…"}</button>}
+                {puedeObservar && <>
                   <button type="button" className="b2-btn" onClick={() => setModo("adjust")}>Solicitar correcciones…</button>
                   <button type="button" className="b2-btn" onClick={() => setModo("no_access")} title="El docente deberá compartir el enlace con coordinación y reenviar; no se pierde ningún dato">No tengo acceso…</button>
                 </>}
               </div>
             </>
           )}
+          {modo === "preapprove" && (
+            <>
+              <p className="b2-decision-t">¿Registrar la revisión preliminar?</p>
+              <p className="b2-decision-n">El envío N.º {r.numEnvios} quedará preaprobado. No es una aprobación definitiva: la decide después otra persona. Si el docente cambia la evidencia, la preaprobación deja de valer.</p>
+              <label className="b2-label" htmlFor={`c-${r.id}`} style={{ marginTop: 8 }}>Comentario (opcional)</label>
+              <textarea id={`c-${r.id}`} className="b2-input" rows={2} value={comentario} onChange={(e) => setComentario(e.target.value)} placeholder="Nota para la revisión definitiva" />
+              <div className="b2-acc-fila" style={{ marginTop: 10 }}>
+                <button type="button" className="b2-btn b2-btn-primary" disabled={guardando} autoFocus onClick={() => void confirmar()}>{guardando ? "Guardando…" : "Confirmar preaprobación"}</button>
+                <button type="button" className="b2-btn" disabled={guardando} onClick={() => setModo(null)}>Cancelar</button>
+              </div>
+            </>
+          )}
           {modo === "approve" && (
             <>
-              <p className="b2-decision-t">¿Aprobar este entregable?</p>
-              <p className="b2-decision-n">Quedará aprobado y no podrá modificarse; solo un administrador puede reabrirlo. Esta acción no se puede deshacer aquí.</p>
+              <p className="b2-decision-t">{flujo ? "¿Aprobar definitivamente este entregable?" : "¿Aprobar este entregable?"}</p>
+              <p className="b2-decision-n">{flujo && r.preaprobacion ? `Se aprueba el envío N.º ${r.preaprobacion.envio}, preaprobado${r.preaprobacion.fecha ? ` el ${formatDateTimeBogota(r.preaprobacion.fecha)}` : ""}. ` : ""}Quedará aprobado y no podrá modificarse; solo un administrador puede reabrirlo. Esta acción no se puede deshacer aquí.</p>
               <label className="b2-label" htmlFor={`c-${r.id}`} style={{ marginTop: 8 }}>Comentario (opcional)</label>
               <textarea id={`c-${r.id}`} className="b2-input" rows={2} value={comentario} onChange={(e) => setComentario(e.target.value)} placeholder="Comentario para el docente" />
               <div className="b2-acc-fila" style={{ marginTop: 10 }}>
