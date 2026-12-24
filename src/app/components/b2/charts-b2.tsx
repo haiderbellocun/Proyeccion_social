@@ -219,6 +219,10 @@ export interface PuntoAcumulado {
   real_pct: number | null;
   esperado_pct: number | null;
   brecha_pp: number | null;
+  /** Fase 6 (opcionales): false = corte no reconstruible (se deja el hueco, nunca se interpola); etiqueta del eje y título del tooltip. */
+  fiable?: boolean | null;
+  etiqueta?: string;
+  titulo?: string;
 }
 export function LineasAcumuladas({ puntos, semanaCorte, etiqueta }: { puntos: PuntoAcumulado[]; semanaCorte: number | null; etiqueta: string }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -241,7 +245,7 @@ export function LineasAcumuladas({ puntos, semanaCorte, etiqueta }: { puntos: Pu
     vals.forEach((v, i) => { if (v == null) return; d += `${d && vals[i - 1] != null ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`; });
     return d;
   };
-  const real = puntos.map((p) => p.real_pct);
+  const real = puntos.map((p) => (p.fiable === false ? null : p.real_pct));
   const esp = puntos.map((p) => p.esperado_pct);
   const iCorte = semanaCorte != null ? puntos.findIndex((p) => p.semana === semanaCorte) : -1;
   const ultimoReal = real.reduce<number>((acc, v, i) => (v != null ? i : acc), -1);
@@ -267,12 +271,13 @@ export function LineasAcumuladas({ puntos, semanaCorte, etiqueta }: { puntos: Pu
           </g>
         ))}
         {puntos.map((p, i) => (i % paso === 0 || i === iCorte) && (
-          <text key={p.semana} x={x(i)} y={H - 8} className={`b2-la-ax${i === iCorte ? " b2-la-ax-c" : ""}`} textAnchor="middle">S{p.semana}</text>
+          <text key={p.semana} x={x(i)} y={H - 8} className={`b2-la-ax${i === iCorte ? " b2-la-ax-c" : ""}`} textAnchor="middle">{p.etiqueta ?? `S${p.semana}`}</text>
         ))}
         {iCorte >= 0 && <line x1={x(iCorte)} x2={x(iCorte)} y1={T} y2={H - B} className="b2-la-corte" />}
         {hover != null && <line x1={x(hover)} x2={x(hover)} y1={T} y2={H - B} className="b2-la-cross" />}
         <path d={camino(esp)} className="b2-la-esp" />
         <path d={camino(real)} className="b2-la-real" />
+        {puntos.map((p, i) => (p.fiable === false && p.real_pct != null ? <circle key={`nf${p.semana}`} cx={x(i)} cy={y(p.real_pct)} r={3.5} className="b2-la-nf" /> : null))}
         {ultimoReal >= 0 && <circle cx={x(ultimoReal)} cy={y(real[ultimoReal]!)} r={4.5} className="b2-la-pt" />}
         {ultimoReal >= 0 && <text x={Math.min(x(ultimoReal) + 8, W - R - 40)} y={y(real[ultimoReal]!) - 8} className="b2-la-lbl">Real {pct(real[ultimoReal])}</text>}
         {hover != null && real[hover] != null && <circle cx={x(hover)} cy={y(real[hover]!)} r={4} className="b2-la-pt" />}
@@ -284,10 +289,10 @@ export function LineasAcumuladas({ puntos, semanaCorte, etiqueta }: { puntos: Pu
       </svg>
       {h && (
         <div className="b2-la-tip" role="status" style={{ left: `${(100 * x(hover!)) / W}%` }}>
-          <strong>Semana {h.semana}{h.futuro ? " · futura" : ""}</strong>
-          <span><i className="b2-la-sw b2-la-sw-real" />Real: <b>{h.real_pct == null ? "aún no medible" : pct(h.real_pct)}</b></span>
+          <strong>{h.titulo ?? `Semana ${h.semana}`}{h.futuro ? " · futura" : ""}</strong>
+          <span><i className="b2-la-sw b2-la-sw-real" />Real: <b>{h.fiable === false ? "no reconstruible con certeza" : h.real_pct == null ? "aún no medible" : pct(h.real_pct)}</b></span>
           <span><i className="b2-la-sw b2-la-sw-esp" />Esperado: <b>{pct(h.esperado_pct)}</b></span>
-          {h.brecha_pp != null && <span>Brecha: <b>{h.brecha_pp > 0 ? "+" : h.brecha_pp < 0 ? "−" : ""}{Math.abs(h.brecha_pp).toLocaleString("es-CO", { maximumFractionDigits: 1 })} pp</b></span>}
+          {h.brecha_pp != null && h.fiable !== false && <span>Brecha: <b>{h.brecha_pp > 0 ? "+" : h.brecha_pp < 0 ? "−" : ""}{Math.abs(h.brecha_pp).toLocaleString("es-CO", { maximumFractionDigits: 1 })} pp</b></span>}
           <small>Corte {h.corte}</small>
         </div>
       )}

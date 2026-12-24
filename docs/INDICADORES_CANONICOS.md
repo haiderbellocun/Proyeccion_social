@@ -186,3 +186,12 @@ Presente en cada fila de docente, grupo, programa, regional y consolidado de las
 - Cada fila lleva `clave` y `estado` (`transcurrido`, `actual` o `futuro`). Un periodo futuro no es incumplimiento.
 - `/admin/metricas` `por_mes` (conteos operativos, fila 16) añade `clave` y `estado` del calendario, con la misma población.
 - `metricasPorSemana`, `evolucionAcumulada`, `contextoCorte` y el resto de las fórmulas no cambian. La API institucional conserva `mes` y `semana` de la plantilla.
+
+## Fase 6 · Desempeño del docente (composición, sin cambios de fórmula)
+
+- `GET /docente/:id/desempeno` y `GET /admin/docentes/:id/desempeno` devuelven `indicadores` **idéntico** al contrato v1 de `calcularMetricas` para la misma vista (semestre, grupo histórico, corte). La paridad con `/admin/docentes/:id/perfil` `stats.indicadores` está cubierta por pruebas.
+- `evolucionMensual(items, {calendario, hoy})` (nueva, en `matrizService.js`) es la serie acumulada por mes del calendario. Corta al fin de cada mes, o en `hoy` para el mes en curso, con la misma regla `acumuladoAlCorte` que `evolucionAcumulada`. Los meses futuros no tienen valor real.
+- Fiabilidad histórica (en `desempenoDocente.js`, sin tocar fórmulas):
+  - si falta `aprobado_en`, se usa el último evento de aprobación de `entregable_eventos`;
+  - los cortes anteriores a la última reapertura de un entregable se marcan `fiable: false`.
+- **Metas institucionales:** se informan aparte del cumplimiento de entregables y nunca se combinan con él. Ver `docs/EXPERIENCIA_INDICADORES_DOCENTE.md` §6.

@@ -104,7 +104,7 @@ export const RUTAS_ADMIN = [
   R("GET", /^\/seguimiento$/, "seguimiento.consultar"),
   R("GET", /^\/seguimiento\/docentes\/[^/]+$/, "seguimiento.consultar"),
   R("GET", /^\/docentes$/, "docentes.consultar"),
-  R("GET", /^\/docentes\/[^/]+\/(perfil|matriz|matriz-stats|iniciativas)$/, "docentes.consultar"),
+  R("GET", /^\/docentes\/[^/]+\/(perfil|matriz|matriz-stats|iniciativas|desempeno)$/, "docentes.consultar"),
   // Ajuste individual (excepción) de un entregable del docente. Si cambia texto o iniciativa, la ruta exige además entregables.modificar.
   // Restablecer (DELETE) no se declara: sigue siendo solo del administrador técnico.
   R("PUT", /^\/docentes\/[^/]+\/plantillas\/[^/]+\/excepcion$/, "fechas.modificar"),

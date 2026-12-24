@@ -693,6 +693,34 @@ export function evolucionAcumulada(items, { calendario, hoy = hoyBogota() } = {}
 }
 
 /**
+ * Fase 6 · Serie MENSUAL acumulada con los meses del calendario (construirCalendario) y la MISMA regla de corte que la semanal
+ * (acumuladoAlCorte): corte = último día del mes dentro del semestre, o hoy si el mes está en curso. Mes futuro: real null.
+ */
+export function evolucionMensual(items, { calendario, hoy = hoyBogota() } = {}) {
+  if (!calendario) return [];
+  const total = items.length;
+  return construirCalendario(calendario, { hoy }).meses.map((m) => {
+    const futuro = hoy < m.desde;
+    const corte = futuro || m.hasta < hoy ? m.hasta : hoy;
+    const a = acumuladoAlCorte(items, corte);
+    const real = futuro ? null : pctONull(a.aprobados, total);
+    const esperado = pctONull(a.esperados, total);
+    return {
+      clave: m.clave, nombre: m.nombre, anio: m.anio, desde: m.desde, hasta: m.hasta, parcial: m.parcial, estado: m.estado, corte, futuro,
+      esperados_acumulados: a.esperados,
+      aprobados_acumulados: futuro ? null : a.aprobados,
+      reportados_acumulados: futuro ? null : a.reportados,
+      real_pct: real,
+      reportado_pct: futuro ? null : pctONull(a.reportados, total),
+      esperado_pct: esperado,
+      brecha_pp: real != null && esperado != null ? round1(real - esperado) : null,
+      sin_evidencia_temporal: futuro ? null : a.sinFecha,
+      fiable: futuro ? null : !(corte < hoy && a.sinFecha > 0),
+    };
+  });
+}
+
+/**
  * Avance acumulado del semestre hasta la semana de corte: la semana elegida en el filtro o, sin filtro, la semana en curso
  * (semestre cerrado: la última; semestre futuro: sin corte). Los conteos por estado usan el ESTADO ACTUAL de los entregables programados
  * hasta la semana de corte y forman una partición sin duplicados: aprobados + en revisión + pendientes + vencidos = programados a la fecha.

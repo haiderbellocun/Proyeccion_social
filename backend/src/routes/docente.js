@@ -24,6 +24,7 @@ import { aplicarAccionDocente, registrarDesdeMatriz } from "../services/entregab
 import { armarCentroEvidencias, evidenciasDeEntregables, historialDeEntregable, iniciativasDeEntregables } from "../services/evidenciaService.js";
 import { markNotificationsAsRead } from "../services/notificationService.js";
 import { flujosActivos } from "../services/flujoPreaprobacion.js";
+import { cargarDesempeno } from "../services/desempenoDocente.js";
 
 const router = express.Router();
 
@@ -867,6 +868,30 @@ router.get("/:docenteId/matriz", async (req, res) => {
     });
   } catch (error) {
     responderError(res, error, "Error en GET /docente/:docenteId/matriz");
+  }
+});
+
+// Fase 6 · «Mi desempeño»: indicador canónico, evolución verificable, acciones y metas del grupo del semestre consultado. Una sola
+// solicitud para toda la sección. Misma vista de matriz que /matriz (semestre activo o histórico en solo lectura).
+router.get("/:docenteId/desempeno", async (req, res) => {
+  const docenteId = Number(req.params.docenteId);
+  if (!docenteId) return res.status(400).json({ error: "id de docente inválido" });
+  try {
+    const vista = await loadDocenteMatrixSemestre(docenteId, leerSemestreParam(req.query));
+    if (!vista) return res.status(404).json({ error: "docente no encontrado" });
+    const sinMatriz = vista.periodo?.coincide === false || vista.items.length === 0 && vista.docente?.grupo_id == null;
+    const datos = await cargarDesempeno(pool, vista, {
+      flujo: (await flujosActivos(pool)).preaprobacion,
+      contexto: {
+        historico: vista.periodo?.historico === true,
+        solo_lectura: vista.periodo?.solo_lectura === true,
+        sin_matriz: sinMatriz,
+        motivo: sinMatriz ? vista.periodo?.motivo ?? "Aún no tienes una matriz asignada en este semestre." : null,
+      },
+    });
+    res.json({ ...datos, periodo: vista.periodo, semestres_disponibles: await semestresDelDocente(docenteId) });
+  } catch (error) {
+    responderError(res, error, "Error en GET /docente/:docenteId/desempeno");
   }
 });
 

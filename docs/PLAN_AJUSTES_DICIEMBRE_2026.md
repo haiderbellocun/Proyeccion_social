@@ -4,7 +4,7 @@
 |---|---|
 | Diagnóstico | 22-dic-2026, sobre `integracion-bloque1-main` (HEAD `5502be8`) |
 | Rama de trabajo | `feat/ajustes-proysocial-diciembre-2026` (creada desde `integracion-bloque1-main` el 22-dic-2026) |
-| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) en commit `37d725c`, flujo APAGADO por omisión · Fase 5 (calendario dinámico y aislamiento semestral) implementada y probada en local, sin commit y sin migraciones** · REQ-02 implementado; REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
+| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) en commit `37d725c`, flujo APAGADO por omisión · Fase 5 (calendario dinámico y aislamiento semestral) en commit `7553561` · Fase 6 (experiencia de indicadores del docente y metas del semestre) implementada y probada en local, sin commit y sin migraciones** · REQ-01 implementado (con medición de convenios pendiente de ratificación); REQ-02 implementado; REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
 | Alcance | Código y pruebas locales. Sin despliegue, sin GCP, sin Cloud SQL, sin bases remotas, sin datos reales |
 
 > **Fuente de los requerimientos.** REQ-01…REQ-09 provienen del resumen de requerimientos socializados el martes 15 de diciembre de 2026, suministrado por el responsable del proyecto. **No es un acta formal firmada**: cualquier criterio marcado «por confirmar» debe ratificarse antes de implementarse.
@@ -15,7 +15,7 @@
 
 | Elemento | Estado |
 |---|---|
-| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: `37d725c` (sincronizada con `origin`). Fase 5: cambios locales sin commit |
+| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: `37d725c`. Fase 5: `7553561` (sincronizada con `origin`). Fase 6: cambios locales sin commit |
 | Rama base | `integracion-bloque1-main` (`5502be8`), sincronizada con `origin` |
 | Stash | `stash@{0}` propuesta QA con invitaciones (descartada el 2-dic), intacta |
 | `gateway/` | **Excluida localmente** con `.git/info/exclude` (no con `.gitignore`, que es versionado). Ver 1.1 |
@@ -266,6 +266,7 @@ Criterios comunes a todos:
 | Aceptación | El docente ve, para el semestre activo, cada indicador asignado con meta, logrado y evolución semanal; los valores coinciden con la vista administrativa y la API institucional |
 | Pruebas | Integración del endpoint (alcance: solo el propio docente; admin cualquiera), contrato de igualdad con `IndicadoresGrupo`, E2E `docente` + `responsive-docente` |
 | Fase | 3C |
+| Avance (24-dic, fase 6) | **Implementado sin migraciones:** `GET /docente/:id/desempeno` y `GET /admin/docentes/:id/desempeno` (`services/desempenoDocente.js`, mismo motor canónico). Panel «Mi desempeño» y «Mis indicadores y avances»: cada meta del grupo **del semestre consultado** con meta, avance verificable y su fuente, pendiente, %, esperado, evolución semanal y mensual de su línea, y detalle (iniciativas, entregables, evidencias, observaciones, vencimientos, acciones). Proyectos y actividades: iniciativas registradas. Horas: horas aprobadas. **Convenios nuevos y dinamizados: «Avance no disponible»** (sin subtipo en `proyectos`; ratificar o autorizar migración). Pruebas: unidad 13, integración 10, frontend 5, E2E 42. Ver `docs/EXPERIENCIA_INDICADORES_DOCENTE.md` |
 
 #### REQ-02 · Calendario propio de cada semestre
 

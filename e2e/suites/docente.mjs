@@ -62,13 +62,19 @@ try {
     ok(`[${nombre}] barra de contexto: programa y grupo del perfil`, perfil.d.grupo_matriz ? await E(p, `const t=document.querySelector('.b2-ctx').textContent; return t.includes(${JSON.stringify(perfil.d.programa.nombre)}) && t.includes(${JSON.stringify(perfil.d.grupo_matriz.nombre)})`) : await E(p, "return /Sin matriz asignada/.test(document.querySelector('.b2-ctx').textContent)"));
     if (stats.d.stats.total > 0) {
       const ind = stats.d.indicadores;
-      ok(`[${nombre}] dashboard: reportado/aprobado/esperado/brecha = backend`, await E(p, `const t=document.querySelector('.b2-pg-cols').textContent; return t.includes('${stats.d.stats.pct}%') && t.includes('${ind.pct_aprobado}%') && t.includes('${stats.d.stats.expectedPct}%')`), `rep=${stats.d.stats.pct} apr=${ind.pct_aprobado} esp=${stats.d.stats.expectedPct}`);
-      ok(`[${nombre}] dashboard: conteos pendientes/en revisión/observados/vencidos = backend`, await E(p, `const c=[...document.querySelectorAll('.b2-kpis-4 dd')].map(d=>d.textContent).join(','); return c==='${stats.d.conteos.pendientes},${stats.d.conteos.en_revision},${stats.d.conteos.observados},${stats.d.conteos.vencidos}'`), JSON.stringify(stats.d.conteos));
+      // Fase 6: «Mi desempeño» sustituye a «Mi avance» y «Requiere tu atención»; las cifras se comparan con /desempeno (mismo motor).
+      const dsp = await api(p, `/docente/${uid}/desempeno`);
+      await p.esperar("document.querySelector('[data-testid=mi-desempeno]')?.getAttribute('aria-busy') === 'false'", { ms: 15000 }).catch(() => {});
+      const fmt = (v) => (v == null ? "—" : `${Number(v).toLocaleString("es-CO", { maximumFractionDigits: 1 })}%`);
+      const di = dsp.d.indicadores;
+      ok(`[${nombre}] dashboard: cumplimiento/real/esperado = backend`, await E(p, `const t=document.querySelector('[data-testid=mi-desempeno]').innerText; return t.includes(${JSON.stringify(fmt(di.avance_real_pct))}) && t.includes(${JSON.stringify(fmt(di.avance_esperado_pct))}) && (${JSON.stringify(di.aplicabilidad)} !== 'aplica' || t.includes(${JSON.stringify(fmt(di.cumplimiento_pct))}))`), `real=${di.avance_real_pct} esp=${di.avance_esperado_pct} cum=${di.cumplimiento_pct}`);
+      const pt = dsp.d.complementarios.particion;
+      ok(`[${nombre}] dashboard: aprobados/en revisión/pendientes/vencidos = backend`, await E(p, `const c=[...document.querySelectorAll('[data-testid=mis-entregables] .b2-ap-d b')].map(d=>d.textContent).join(','); return c==='${pt.aprobados},${pt.en_revision},${pt.pendientes},${pt.vencidos}'`), JSON.stringify(pt));
       ok(`[${nombre}] dashboard: tabla de entregables = ${stats.d.activities.length}`, (await E(p, "return document.querySelectorAll('.b2-tbl tbody tr').length")) === stats.d.activities.length);
       ok(`[${nombre}] dashboard: avance por mes del backend (${stats.d.byMonth.length} meses)`, (await E(p, "return document.querySelectorAll('.b2-docs .b2-doc').length")) === stats.d.byMonth.length);
-      ok(`[${nombre}] dashboard: gráfica semanal visible`, await E(p, "return !!document.querySelector('.recharts-surface')"));
+      ok(`[${nombre}] dashboard: gráfica de evolución visible`, await E(p, "return !!document.querySelector('[data-area=evolucion] .b2-la')"));
     } else {
-      ok(`[${nombre}] sin matriz: aviso claro y sin métricas inventadas`, await E(p, "return /Aún no tienes una matriz asignada/.test(document.body.innerText)"));
+      ok(`[${nombre}] sin matriz: aviso claro y sin métricas inventadas`, await E(p, "return /Aún no tienes una matriz asignada/.test(document.body.innerText) && !document.querySelector('.b2-dsp-ring')"));
     }
     ok(`[${nombre}] dashboard sin desborde`, await sinDesborde(p));
   }

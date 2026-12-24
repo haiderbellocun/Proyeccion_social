@@ -23,7 +23,8 @@ import {
   toDateOnlyISO,
 } from "../services/matrizService.js";
 import { aplicarRevisionAdmin, decidirRevisionConFlujo, reabrirEntregable } from "../services/entregableWorkflowService.js";
-import { esquemaPreaprobacion, exigirFlujoCoherente } from "../services/flujoPreaprobacion.js";
+import { esquemaPreaprobacion, exigirFlujoCoherente, flujosActivos } from "../services/flujoPreaprobacion.js";
+import { cargarDesempeno } from "../services/desempenoDocente.js";
 import { consolidar, indicadoresDesdeConteos } from "../services/indicadores.js";
 import { consultarSeguimiento, consultarSeguimientoDocente } from "../services/seguimientoService.js";
 import { sqlIniciativaConActividad } from "../services/semestreAlcance.js";
@@ -4323,6 +4324,25 @@ router.get("/docentes/:docenteId/matriz", async (req, res) => {
     });
   } catch (error) {
     responderError(res, error, "Error en GET /admin/docentes/:docenteId/matriz");
+  }
+});
+
+// Fase 6 · Desempeño de un docente tal como lo ve él mismo (mismo servicio y misma vista de matriz que /matriz): perfiles con alcance,
+// solo el semestre activo; administración y coordinación, ?semestre= con el historial de grupos. Solo lectura.
+router.get("/docentes/:docenteId/desempeno", async (req, res) => {
+  const docenteId = Number(req.params.docenteId);
+  if (!docenteId) return res.status(400).json({ error: "id de docente inválido" });
+  try {
+    const vista = await loadAdminMatrix(docenteId, req);
+    if (!vista) return res.status(404).json({ error: "docente no encontrado" });
+    const sinMatriz = vista.sin_matriz === true || (vista.items.length === 0 && vista.docente?.grupo_id == null);
+    const datos = await cargarDesempeno(pool, vista, {
+      flujo: (await flujosActivos(pool)).preaprobacion,
+      contexto: { historico: vista.semestre_consultado != null && vista.semestre_consultado !== (await semestreActivo(pool)), solo_lectura: true, sin_matriz: sinMatriz, motivo: sinMatriz ? periodoAdmin(vista).motivo ?? "El docente no tiene matriz asignada." : null },
+    });
+    res.json({ ...datos, periodo: periodoAdmin(vista) });
+  } catch (error) {
+    responderError(res, error, "Error en GET /admin/docentes/:docenteId/desempeno");
   }
 });
 
