@@ -4,7 +4,7 @@
 |---|---|
 | Diagnóstico | 22-dic-2026, sobre `integracion-bloque1-main` (HEAD `5502be8`) |
 | Rama de trabajo | `feat/ajustes-proysocial-diciembre-2026` (creada desde `integracion-bloque1-main` el 22-dic-2026) |
-| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) en commit `37d725c`, flujo APAGADO por omisión · Fase 5 (calendario dinámico y aislamiento semestral) en commit `7553561` · Fase 6 (experiencia de indicadores del docente y metas del semestre) en commit `8b0d30e` · Fase 7 (reportes institucionales, seguimiento semanal y reporte individual) implementada y probada en local, sin commit y sin migraciones** · REQ-01 implementado (con medición de convenios pendiente de ratificación); REQ-02 implementado; REQ-03 implementado (alcance por escuela pendiente de autorización); REQ-04 implementado; REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
+| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) en commit `37d725c`, flujo APAGADO por omisión · Fase 5 (calendario dinámico y aislamiento semestral) en commit `7553561` · Fase 6 (experiencia de indicadores del docente y metas del semestre) en commit `8b0d30e` · Fase 7 (reportes institucionales, seguimiento semanal y reporte individual) en commit `9d3859a` · Fases 8 y 9 APLAZADAS por dependencia de información institucional · Fase 10 siguiente fase de desarrollo (no iniciada) · Fase 11 auditoría integral y validación final** · REQ-01 implementado (con medición de convenios pendiente de ratificación); REQ-02 implementado; REQ-03 implementado (alcance por escuela pendiente de autorización); REQ-04 implementado; REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
 | Alcance | Código y pruebas locales. Sin despliegue, sin GCP, sin Cloud SQL, sin bases remotas, sin datos reales |
 
 > **Fuente de los requerimientos.** REQ-01…REQ-09 provienen del resumen de requerimientos socializados el martes 15 de diciembre de 2026, suministrado por el responsable del proyecto. **No es un acta formal firmada**: cualquier criterio marcado «por confirmar» debe ratificarse antes de implementarse.
@@ -15,7 +15,7 @@
 
 | Elemento | Estado |
 |---|---|
-| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: `37d725c`. Fase 5: `7553561`. Fase 6: `8b0d30e` (sincronizada con `origin`). Fase 7: cambios locales sin commit |
+| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: `37d725c`. Fase 5: `7553561`. Fase 6: `8b0d30e`. Fase 7: `9d3859a` (sincronizada con `origin`; `main` sin cambios en `db7b4ac`) |
 | Rama base | `integracion-bloque1-main` (`5502be8`), sincronizada con `origin` |
 | Stash | `stash@{0}` propuesta QA con invitaciones (descartada el 2-dic), intacta |
 | `gateway/` | **Excluida localmente** con `.git/info/exclude` (no con `.gitignore`, que es versionado). Ver 1.1 |
@@ -229,6 +229,21 @@ Capacidades granulares en la matriz única (`revision.observar`, `revision.preli
 ### Fase 4 — Validación y entrega
 `tsc`, build, `test:frontend`, `npm test`, `test:integraciones`, `test:integration:todo`, E2E afectados con capturas a 1440/820/390 px, `migrate.js --verificar` local; documento de despliegue con comandos para autorización (sin ejecutar en GCP).
 
+### 8.2 Reorganización del plan (28-dic-2026)
+
+Se conserva la numeración original de las fases. Las fases 0 a 7 están cerradas, en los commits del §1.
+
+| Fase | Estado | Motivo y alcance |
+|---|---|---|
+| 8 | **Aplazada** por dependencia de información institucional (ni completada ni cancelada) | Carga de la base real de docentes con escuela, programa y enlace de Drive (REQ-07 y la carga de enlaces de REQ-08). Sin la información institucional definitiva de docentes no puede ejecutarse |
+| 9 | **Aplazada** por dependencia de información institucional (ni completada ni cancelada) | Carga masiva inicial de grupos, metas, entregables y fechas del periodo (REQ-09). Depende de los formatos diligenciados de grupos, metas y entregables, y de la fase 8 |
+| 10 | Siguiente fase de desarrollo. **No iniciada**: requiere autorización | Su alcance se definirá en la solicitud de inicio |
+| 11 | Pendiente | Auditoría integral y validación final del sistema |
+
+- La asignación de alcance a las fases 8 y 9 se deduce de las restricciones de la fase 7 («no implementar todavía la importación masiva de docentes ni la carga masiva de grupos») y de la información pendiente (docentes, grupos, metas y entregables). Debe ratificarse.
+- El procedimiento para las fases 8 y 9 está en `docs/PLAN_MIGRACION_Y_CARGA_INSTITUCIONAL.md`: recepción, validación, simulación, aprobación, carga, reversión y verificación.
+- Cuando la información institucional esté disponible, las fases 8 y 9 se retoman con ese procedimiento, sin renumerar.
+
 ### 8.3 Trazabilidad de requerimientos (reunión del 15-dic-2026)
 
 Criterios comunes a todos:
@@ -349,6 +364,7 @@ Criterios comunes a todos:
 | Brechas | Fuente y formato de la base real (**por confirmar**); script idempotente de carga con conciliación (crear/actualizar/omitir), validación de escuela/programa existentes, informe previo; tratamiento de datos personales (autorización de uso) |
 | Archivos | Script nuevo en `backend/scripts/` (simulación + aplicación), `services/usuariosService.js`; sin cambios de esquema previstos |
 | Dependencias | Autorización institucional y de datos personales; catálogo de escuelas/programas depurado; entorno destino definido |
+| Estado (28-dic) | **Aplazado (fase 8)** por dependencia de información institucional. Procedimiento: `docs/PLAN_MIGRACION_Y_CARGA_INSTITUCIONAL.md` |
 | Aceptación | Simulación con informe de altas/cambios/rechazos; aplicación idempotente en transacción; conteos verificados; respaldo previo verificable; ningún dato real en repositorio ni en pruebas |
 | Pruebas | Integración del script en base desechable con datos sintéticos equivalentes; idempotencia; rechazo de escuela/programa inexistente |
 | Fase | 3D |
@@ -375,6 +391,7 @@ Criterios comunes a todos:
 | Brechas | Carga de **varios grupos** en una operación (hoy un grupo por archivo/hoja); indicadores del grupo desde el archivo (hoy se sugieren, `sugerirGrupo`); deduplicación por `archivo_sha256`; límite `limit=500` en la lista de docentes del importador; reenvío del base64 completo en cada paso |
 | Archivos | `backend/src/services/matrixImport*.js`, `routes/importaciones.js`, `src/app/pages/ImportarMatriz.tsx` |
 | Dependencias | REQ-02 (calendario del periodo), semestre del periodo creado, REQ-07 (docentes) |
+| Estado (28-dic) | **Aplazado (fase 9)** por dependencia de información institucional. Procedimiento: `docs/PLAN_MIGRACION_Y_CARGA_INSTITUCIONAL.md` |
 | Aceptación | Para el periodo que inicia: todos los grupos, entregables, fechas e indicadores cargados desde los archivos institucionales, con simulación previa, sin duplicados al repetir y sin tocar plantillas con reportes |
 | Pruebas | Unitarias del lector y planificador; integración en base desechable (repetición idempotente, varios grupos); E2E `importador` |
 | Fase | 3D |
