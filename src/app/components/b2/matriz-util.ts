@@ -49,6 +49,65 @@ export function mesesDeItems<T extends Parameters<typeof mesDeItem>[0]>(items: T
   return [...m.values()].sort((a, b) => a.orden.localeCompare(b.orden));
 }
 
+/**
+ * Fase temática VISIBLE de un entregable (solo presentación; el nombre almacenado no cambia).
+ * Las plantillas importadas guardan en `fase` el mes del semestre de origen («Febrero», «Marzo  Gestión con los aliados…»,
+ * «4. PROYECTO 2 -  MARZO»). La matriz agrupa por el mes REAL del calendario (mes_academico), así que ese mes heredado se retira:
+ *   · al inicio («Marzo Gestión…» → «Gestión…»), también rangos («Febrero - Marzo …», «Febrero y Marzo …») y con año;
+ *   · al final tras un separador («4. PROYECTO 2 - MARZO» → «4. PROYECTO 2», «Proyecto (Abril)» → «Proyecto»).
+ * Un mes en medio del texto no se toca. Si no queda texto (fase solo temporal o vacía) devuelve null: sin nivel de fase.
+ */
+const MES_RE = "(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|sep?tiembre|octubre|noviembre|diciembre)(?:\\s+(?:de\\s+)?\\d{4})?";
+const RANGO_RE = `${MES_RE}(?:\\s*(?:-|–|—|/|,|\\by\\b|\\ba\\b|\\bal\\b)\\s*${MES_RE})*`;
+const FASE_INICIO = new RegExp(`^${RANGO_RE}(?=$|[\\s\\-–—:.,/;)])[\\s\\-–—:.,/;)]*`, "i");
+const FASE_FINAL = new RegExp(`(?:\\s*[-–—:,/;]\\s*|\\s*\\(\\s*)${RANGO_RE}\\s*\\)?\\s*$`, "i");
+export function faseVisible(fase: string | null | undefined): string | null {
+  let t = String(fase ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  // Los nombres de los meses en español no llevan tilde: las expresiones se aplican sobre el texto original (los índices coinciden).
+  const cortarInicio = t.match(FASE_INICIO);
+  if (cortarInicio) t = t.slice(cortarInicio[0].length).trim();
+  const cortarFinal = t.match(FASE_FINAL);
+  if (cortarFinal) t = t.slice(0, cortarFinal.index).trim();
+  t = t.replace(/^[\s\-–—:.,/;]+|[\s\-–—:,/;]+$/g, "").trim();
+  return t || null;
+}
+
+/**
+ * Jerarquía de la matriz: mes académico REAL → fase temática (si existe) → entregables. Cada entregable aparece UNA vez, en el mes de su
+ * fecha de referencia efectiva (fecha límite con la excepción individual aplicada o, sin ella, la de inicio; la decide el backend en
+ * `mes_academico`, la misma regla de «Avance por mes»). Un entregable que empieza en un mes y vence en otro va solo en el mes en que vence.
+ * Las fases se agrupan por su nombre VISIBLE (sin el mes heredado); los entregables sin fase temática quedan directamente bajo el mes
+ * (fase = null), antes de las fases. Orden: meses cronológicos (especiales al final); las fases por su primera aparición según `cmp`.
+ */
+export interface GrupoFase<T> { fase: string | null; its: T[] }
+export interface GrupoMes<T> { mes: string; etiqueta: string; orden: string; fases: GrupoFase<T>[] }
+export function agruparPorMesYFase<T extends Parameters<typeof mesDeItem>[0] & { fase?: string | null }>(items: T[], cmp: (a: T, b: T) => number): GrupoMes<T>[] {
+  const porMes = new Map<string, { info: MesItem; items: T[] }>();
+  for (const i of items) {
+    const info = mesDeItem(i);
+    const g = porMes.get(info.clave) ?? { info, items: [] as T[] };
+    if (info.orden < g.info.orden) g.info = info;
+    g.items.push(i);
+    porMes.set(info.clave, g);
+  }
+  return [...porMes.values()]
+    .map(({ info, items: its }) => {
+      const fases = new Map<string, GrupoFase<T>>();
+      for (const i of [...its].sort(cmp)) {
+        const f = faseVisible(i.fase);
+        const k = f === null ? "\u0000sin-fase" : f.toLocaleLowerCase("es");
+        const g = fases.get(k) ?? { fase: f, its: [] as T[] };
+        g.its.push(i);
+        fases.set(k, g);
+      }
+      // Los entregables sin fase temática van PRIMERO, justo bajo el mes: después de una fase parecerían parte de ella.
+      const lista = [...fases.values()].sort((x, y) => Number(x.fase !== null) - Number(y.fase !== null));
+      return { mes: info.clave, etiqueta: info.etiqueta, orden: info.orden, fases: lista };
+    })
+    .sort((a, b) => a.orden.localeCompare(b.orden));
+}
+
 /** Calendario del cronograma: semestre activo según el backend; si falta, el rango de los entregables. */
 export interface Calendario {
   inicio: string;

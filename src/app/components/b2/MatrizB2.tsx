@@ -14,7 +14,7 @@ import { Bullet } from "./Bullet";
 import { ETIQUETAS_INDICADOR } from "../../lib/indicadores";
 import { Dl, enControl, Estado, EstadoIcon, Inspector, Menu, Popover, type Kind } from "./ui";
 import {
-  addDays, armarCalendario, dias, esFecha, ESTATUS_LABEL, ESTATUS_ORDEN, estatusDe, fechaCorta, fechaLarga, nombreMes, tipoEnlace, useMedia, mesDeItem, mesesDeItems, MES_FUERA,
+  addDays, armarCalendario, dias, esFecha, ESTATUS_LABEL, ESTATUS_ORDEN, estatusDe, fechaCorta, fechaLarga, nombreMes, tipoEnlace, useMedia, mesDeItem, mesesDeItems, MES_FUERA, faseVisible, agruparPorMesYFase,
   type EstatusKey, type MesItem,
 } from "./matriz-util";
 import "@fontsource-variable/nunito-sans";
@@ -145,7 +145,8 @@ function useFiltrado(items: ItemMatrizB2[], f: Filtros, semanaNum: number | null
     if (f.mes !== "todos" && mesDeItem(i).clave !== f.mes) return false;
     if (f.semana !== 0 && i.semana_numero !== f.semana) return false;
     if (f.categoria !== "todas" && i.categoria !== f.categoria) return false;
-    if (q && !`${i.entregable} ${i.iniciativa_titulo} ${i.numero ?? ""} ${i.fase}`.toLowerCase().includes(q)) return false;
+    // La búsqueda usa la fase VISIBLE: buscar «febrero» no debe traer entregables de agosto por el mes heredado de la plantilla.
+    if (q && !`${i.entregable} ${i.iniciativa_titulo} ${i.numero ?? ""} ${faseVisible(i.fase) ?? ""}`.toLowerCase().includes(q)) return false;
     return true;
   }), [items, f, q, semanaNum]);
 }
@@ -247,7 +248,7 @@ function InspectorEntregable({ item, semanaNum, props, onClose }: { item: ItemMa
         <div className="b2-callout"><strong>Ajuste individual</strong><p>{item.motivo_excepcion}</p></div>
       )}
       <Dl rows={[
-        ["Fase", item.fase || "—"],
+        ["Fase", faseVisible(item.fase) ?? "—"],
         ["Iniciativa", item.iniciativa_titulo || "Sin iniciativa"],
         ["Semana", `S${item.semana_numero}${mesDeItem(item).clave.startsWith("etiqueta:") ? (item.mes ? ` · ${item.mes}` : "") : ` · ${mesDeItem(item).etiqueta}`}`],
         ["Inicio", item.fecha_inicio_calculada ? fechaLarga(item.fecha_inicio_calculada) : "—"],
@@ -419,25 +420,9 @@ function Cronograma(p: VistaProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orden, semanaNum]);
 
-  const grupos = useMemo(() => {
-    // Fase 5: grupos por mes del CALENDARIO (fecha efectiva), en orden cronológico; «Fuera del periodo» y «Sin fecha» al final.
-    const porMes = new Map<string, { info: MesItem; fases: Map<string, ItemMatrizB2[]> }>();
-    for (const i of lista) {
-      const info = mesDeItem(i);
-      const fase = (i.fase && i.fase.trim()) || "Sin fase";
-      const g = porMes.get(info.clave) ?? { info, fases: new Map<string, ItemMatrizB2[]>() };
-      if (info.orden < g.info.orden) g.info = info;
-      g.fases.set(fase, [...(g.fases.get(fase) ?? []), i]);
-      porMes.set(info.clave, g);
-    }
-    const arr = [...porMes.values()].map(({ info, fases }) => ({
-      mes: info.clave,
-      etiqueta: info.etiqueta,
-      orden: info.orden,
-      fases: [...fases.entries()].map(([fase, its]) => ({ fase, its: [...its].sort(cmp) })),
-    }));
-    return arr.sort((a, b) => a.orden.localeCompare(b.orden));
-  }, [lista, cmp]);
+  // Mes académico REAL (fecha efectiva, decidido por el backend) → fase temática visible, sin el mes heredado de la plantilla → entregables.
+  // Los entregables sin fase temática (vacía o solo un mes, p. ej. «Febrero») van directamente bajo el mes. Ver agruparPorMesYFase.
+  const grupos = useMemo(() => agruparPorMesYFase(lista, cmp), [lista, cmp]);
 
   const [colapsados, setColapsados] = useState<Set<string>>(() => {
     const c = new Set<string>();
@@ -455,7 +440,8 @@ function Cronograma(p: VistaProps) {
       out.push({ t: "g1", key: k1, label: g.etiqueta, n: todos.length, hechos: todos.filter((i) => isDeliverableCompleted({ estado: i.estado })).length, ini: todos.reduce<string | null>((a, i) => minD(a, i.fecha_inicio_calculada), null), fin: todos.reduce<string | null>((a, i) => maxD(a, i.fecha_fin_calculada), null) });
       if (!filtrando && colapsados.has(k1) && !todos.some((i) => i.id === sel)) continue;
       for (const fa of g.fases) {
-        const k2 = `f:${g.mes}||${fa.fase}`;
+        if (fa.fase === null) { for (const item of fa.its) out.push({ t: "item", key: `n:${item.id}`, item }); continue; }
+        const k2 = `f:${g.mes}||${fa.fase.toLocaleLowerCase("es")}`;
         out.push({ t: "g2", key: k2, label: fa.fase, n: fa.its.length, hechos: fa.its.filter((i) => isDeliverableCompleted({ estado: i.estado })).length, ini: fa.its.reduce<string | null>((a, i) => minD(a, i.fecha_inicio_calculada), null), fin: fa.its.reduce<string | null>((a, i) => maxD(a, i.fecha_fin_calculada), null) });
         if (!filtrando && colapsados.has(k2) && !fa.its.some((i) => i.id === sel)) continue;
         for (const item of fa.its) out.push({ t: "item", key: `n:${item.id}`, item });
@@ -832,7 +818,7 @@ function Lista(p: VistaProps) {
                 <span className="b2-ml-t">
                   <span className="b2-ml-n">{i.entregable}</span>
                   <span className="b2-ml-e"><Estado kind={KIND_DE[k]} label={etiquetaDe(k, i)} />{i.vencido && <span className="b2-venc-tag">Vencido</span>}{evid.length > 0 && <span className="b2-ml-ev">{evid.length} {evid.length === 1 ? "enlace" : "enlaces"}</span>}</span>
-                  <span className="b2-ml-m">{etiquetaNumero(i)} · {i.iniciativa_titulo || i.fase}</span>
+                  <span className="b2-ml-m">{etiquetaNumero(i)}{(i.iniciativa_titulo || faseVisible(i.fase)) ? ` · ${i.iniciativa_titulo || faseVisible(i.fase)}` : ""}</span>
                 </span>
                 <span className="b2-ml-f" data-venc={i.vencido || undefined}><span className="b2-ml-fl">Límite</span>{i.fecha_fin_calculada ? fechaCorta(i.fecha_fin_calculada) : "—"}</span>
               </button>
@@ -853,7 +839,7 @@ function Lista(p: VistaProps) {
                     <span className="b2-ml-t">
                       <span className="b2-ml-n">{i.entregable}</span>
                       <span className="b2-ml-e"><Estado kind={KIND_DE[k]} label={etiquetaDe(k, i)} />{i.tiene_excepcion && <span className="b2-venc-tag" style={{ background: "var(--c-select)", color: "var(--c-primary)" }}>Ajuste individual</span>}</span>
-                      <span className="b2-ml-m">{etiquetaNumero(i)} · {i.iniciativa_titulo || i.fase}</span>
+                      <span className="b2-ml-m">{etiquetaNumero(i)}{(i.iniciativa_titulo || faseVisible(i.fase)) ? ` · ${i.iniciativa_titulo || faseVisible(i.fase)}` : ""}</span>
                     </span>
                     <span className="b2-ml-f"><span className="b2-ml-fl">Límite</span>{i.fecha_fin_calculada ? fechaLarga(i.fecha_fin_calculada) : "—"}</span>
                   </button>

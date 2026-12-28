@@ -328,3 +328,44 @@ El contrato no cambia:
 - `docente_entregable_excepciones`.
 
 Las migraciones autorizadas (hasta fase31) solo se aplicaron en bases desechables `proysocial_itest_*`, verificadas por su marca y eliminadas. La propuesta opcional `proyecto_semestres` (§9) y un historial de programa (§10) quedan pendientes de autorización.
+
+## 17. Agrupación de la matriz: mes académico real → fase temática → entregables (28-dic-2026)
+
+### Hallazgo en la validación de la fase 7 (Cloud Run)
+
+- Los encabezados de mes ya salían del calendario real («Agosto 2026»), pero el segundo nivel mostraba la `fase` de la plantilla tal cual.
+- Las plantillas institucionales se importaron del semestre A y guardan en `fase` el mes de origen. Por eso aparecían combinaciones como «Agosto 2026 → Febrero» o «Septiembre 2026 → Febrero, Marzo…».
+- **Causa raíz:** `MatrizB2` agrupaba por mes académico (correcto) y después por el texto crudo de `fase`, sin separar la parte temporal heredada de la temática.
+
+### Regla (solo presentación; `fase`, `mes` y las fechas almacenadas no cambian)
+
+1. **Mes.** El único nivel temporal es el mes y año reales del calendario del semestre seleccionado (`mes_academico`, calculado por el backend).
+2. **Fase visible.** La da `faseVisible()` (`src/app/components/b2/matriz-util.ts`):
+   - retira un mes, o un rango de meses, al **inicio** («Marzo  Gestión con los aliados…» → «Gestión con los aliados…»; «Febrero - Marzo Alistamiento» → «Alistamiento»);
+   - retira un mes al **final** tras un separador («4. PROYECTO 2 -  MARZO» → «4. PROYECTO 2»; «Proyecto (Abril)» → «Proyecto»);
+   - no toca un mes en medio del texto ni palabras que solo empiezan como un mes («Mayordomía»);
+   - normaliza los espacios.
+   - No inventa nombres: solo recorta.
+3. **Sin nivel redundante.** Si la fase queda vacía (solo un mes, como «Febrero» o «Febrero - Marzo», o vacía), sus entregables van **directamente bajo el mes**, antes de las fases temáticas. Ya no existe el grupo «Sin fase».
+4. **Unión de fases.** Dentro de un mes, las fases con el mismo nombre visible (sin distinguir mayúsculas) forman un solo encabezado.
+5. **Entregables que abarcan dos meses.** Cada entregable aparece **una sola vez**, en el mes de su **fecha límite efectiva**:
+   - con la excepción individual aplicada;
+   - sin fecha límite, el mes de su fecha de inicio;
+   - es la regla `fechaReferenciaItem` del backend, la misma de «Avance por mes» y de los indicadores.
+   - Un entregable del 29-dic al 7-ene va en enero. La barra del cronograma sigue mostrando su duración real.
+6. **Vistas afectadas.** Docente y administración (escritorio: tabla y cronograma; móvil: lista), detalle del entregable («Fase») y búsqueda. Todas usan `agruparPorMesYFase()` y `faseVisible()`.
+   - Las pantallas heredadas `*Tinta.tsx` no están en el enrutador y no se modificaron.
+   - La gestión de plantillas muestra y edita el nombre almacenado, sin recortar.
+
+### Pruebas
+
+- **Unitarias:** `tests/frontend/matriz-fases.test.ts` (9).
+  - Patrones reales de las plantillas, fases solo temporales, temporales y temáticas, y sin referencia temporal.
+  - Rangos, «setiembre», un mes en medio del texto.
+  - Unión de fases, ausencia de duplicados, semestre que cruza de año, semestres A y B, y entrada sin modificar.
+- **E2E:** `e2e/suites/matriz-fases-ui.mjs` (36 comprobaciones, base desechable).
+  - Docente y administración, semestre activo de dic-2026 a mar-2027 y semestre anterior con el selector.
+  - Entregable de dos meses, contadores por mes y fase, detalle y móvil a 390 px.
+  - Búsqueda por la fase visible: encuentra los entregables de la fase en meses distintos, una vez cada uno; un mes heredado («febrero») no devuelve resultados; al limpiar vuelven todos.
+  - Datos de la plantilla intactos.
+  - Con `E2E_ETAPA=antes` sobre el código anterior: 13/31 (antes de añadir la búsqueda), que reproduce el hallazgo. Después: 36/36.
