@@ -24,7 +24,7 @@ function Esqueleto({ filas = 4 }: { filas?: number }) {
 }
 
 /* ───────── anillo de cumplimiento (valor del backend; sin exigibles: «No aplica», anillo vacío y neutro) ───────── */
-function Anillo({ valor, tono, texto, sub }: { valor: number | null; tono: string; texto: string; sub: string }) {
+export function Anillo({ valor, tono, texto, sub }: { valor: number | null; tono: string; texto: string; sub: string }) {
   const r = 52;
   const c = 2 * Math.PI * r;
   const v = valor == null ? 0 : Math.max(0, Math.min(100, valor));
@@ -88,7 +88,7 @@ function ItemAccionCuerpo({ i }: { i: ItemAccion }) {
 }
 
 /* ───────── evolución (semanal / mensual) con calidad del histórico ───────── */
-function GraficoEvolucion({ evolucion, meses, semanaActual, pregunta, nota }: { evolucion: Evolucion; meses: { anio: number }[]; semanaActual: number | null; pregunta: string; nota?: ReactNode }) {
+export function GraficoEvolucion({ evolucion, meses, semanaActual, pregunta, nota }: { evolucion: Evolucion; meses: { anio: number }[]; semanaActual: number | null; pregunta: string; nota?: ReactNode }) {
   const [vista, setVista] = useState<"semanal" | "mensual">("semanal");
   const cruza = cruzaDeAnio(meses);
   const serie = vista === "semanal" ? evolucion.semanal : evolucion.mensual;
@@ -200,7 +200,7 @@ function DetalleMeta({ m, d, onIr }: { m: Meta; d: Desempeno; onIr: (e: string) 
 }
 
 /* ───────── «Mis indicadores y avances» ───────── */
-function MisMetas({ d, onIr }: { d: Desempeno; onIr: (e: string) => void }) {
+function MisMetas({ d, onIr, admin = false }: { d: Desempeno; onIr: (e: string) => void; admin?: boolean }) {
   const [abierta, setAbierta] = useState<string | null>(null);
   const id = useId();
   const metas = d.metas;
@@ -210,14 +210,14 @@ function MisMetas({ d, onIr }: { d: Desempeno; onIr: (e: string) => void }) {
   return (
     <section className="b2-card b2-dsp b2-dsp-metas" aria-labelledby={id} data-testid="mis-indicadores">
       <div className="b2-card-h">
-        <h2 id={id}>Mis indicadores y avances</h2>
+        <h2 id={id}>{admin ? "Indicadores y avances del docente" : "Mis indicadores y avances"}</h2>
         {metas.grupo && <span className="b2-card-n">Metas del grupo {metas.grupo.nombre} · semestre {d.contexto.semestre}</span>}
       </div>
       {!metas.disponible ? <p className="b2-dsp-vacio b2-dsp-pad">{metas.motivo}</p> : (
         <div className="b2-dsp-pad">
           {metas.nota_historica && <p className="b2-dsp-fuente"><IInfo width={13} height={13} /> {metas.nota_historica}</p>}
           <p className="b2-dsp-fuente">Las metas institucionales se miden con sus propias fuentes: <b>no se deducen</b> del cumplimiento de entregables. Cuando no hay una fuente verificable verás «Avance no disponible».</p>
-          {asignadas.length === 0 && <p className="b2-dsp-vacio">Tu grupo no tiene metas institucionales asignadas en este semestre.</p>}
+          {asignadas.length === 0 && <p className="b2-dsp-vacio">{admin ? "El grupo del docente" : "Tu grupo"} no tiene metas institucionales asignadas en este semestre.</p>}
           <ul className="b2-dsp-ml" role="list">
             {asignadas.map((m) => {
               const est = textoEstadoMeta(m);
@@ -248,15 +248,23 @@ function MisMetas({ d, onIr }: { d: Desempeno; onIr: (e: string) => void }) {
 }
 
 /* ───────── sección principal ───────── */
-export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number; recarga?: number }) {
+/**
+ * `modo="admin"` (fase 7, reporte individual): MISMO contrato desde GET /admin/docentes/:id/desempeno, en solo lectura y sin acciones del
+ * docente; el semestre lo fija la pantalla de reportes (`semestre`). Los mensajes se muestran tal como los ve el docente.
+ */
+export function DesempenoDocente({ docenteId, recarga = 0, modo = "docente", semestre: semestreFijo, onDatos }: { docenteId: number; recarga?: number; modo?: "docente" | "admin"; semestre?: string; onDatos?: (d: Desempeno | null) => void }) {
+  const admin = modo === "admin";
   const navigate = useNavigate();
-  const [semestre, setSemestre] = useState<string>("");
+  const [semestreLocal, setSemestre] = useState<string>("");
+  const semestre = admin ? semestreFijo ?? "" : semestreLocal;
   const [datos, setDatos] = useState<Desempeno | null>(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reintento, setReintento] = useState(0);
   const [disponibles, setDisponibles] = useState<{ codigo: string; activo: boolean }[]>([]);
   const solicitud = useRef(0);
+  const onDatosRef = useRef(onDatos);
+  onDatosRef.current = onDatos;
   const id = useId();
 
   useEffect(() => {
@@ -264,29 +272,31 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
     setCargando(true);
     setError(null);
     setDatos(null); // nunca se muestran indicadores de otro semestre mientras carga
+    onDatosRef.current?.(null);
     (async () => {
       try {
         const qs = semestre ? `?semestre=${encodeURIComponent(semestre)}` : "";
-        const r = await fetch(`${API_BASE}/docente/${docenteId}/desempeno${qs}`);
+        const r = await fetch(admin ? `${API_BASE}/admin/docentes/${docenteId}/desempeno${qs}` : `${API_BASE}/docente/${docenteId}/desempeno${qs}`);
         if (!r.ok) throw new Error(String(r.status));
         const d = (await r.json()) as Desempeno;
         if (n !== solicitud.current) return;
         setDatos(d);
+        onDatosRef.current?.(d);
         if (Array.isArray(d.semestres_disponibles)) setDisponibles(d.semestres_disponibles);
       } catch {
-        if (n === solicitud.current) setError("No se pudo cargar tu desempeño. Revisa la conexión e intenta de nuevo.");
+        if (n === solicitud.current) setError(admin ? "No se pudo cargar el desempeño del docente. Revisa la conexión e intenta de nuevo." : "No se pudo cargar tu desempeño. Revisa la conexión e intenta de nuevo.");
       } finally {
         if (n === solicitud.current) setCargando(false);
       }
     })();
-  }, [docenteId, semestre, reintento, recarga]);
+  }, [docenteId, semestre, reintento, recarga, admin]);
 
   const d = datos;
   const ind = d?.indicadores;
   const sem = semaforoVisual(ind?.semaforo);
   const anteriores = disponibles.filter((s) => !s.activo);
   const aplica = ind?.aplicabilidad === "aplica";
-  const ir = (e: string) => navigate(e);
+  const ir = (e: string) => { if (!admin) navigate(e); };
   const tendencia = d ? textoTendencia(d.tendencia) : null;
   const revisionListas = d ? Object.entries(d.acciones.revision) as [string, ListaAcciones][] : [];
   const tituloRev: Record<string, string> = { en_revision: "En revisión", revision_preliminar: "Pendientes de revisión preliminar", decision_definitiva: "Preaprobados, pendientes de decisión definitiva" };
@@ -299,13 +309,13 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
 
   return (
     <>
-      <section className="b2-card b2-dsp" aria-labelledby={id} aria-busy={cargando} data-testid="mi-desempeno">
+      <section className="b2-card b2-dsp" aria-labelledby={id} aria-busy={cargando} data-testid="mi-desempeno" data-modo={modo}>
         <div className="b2-card-h b2-dsp-h">
           <div>
-            <h2 id={id}>Mi desempeño</h2>
+            <h2 id={id}>{admin ? "Desempeño del docente" : "Mi desempeño"}</h2>
             {d && <p className="b2-dsp-ctx">Semestre <b>{d.contexto.semestre ?? "—"}</b>{d.contexto.semana_academica ? <> · semana <b>{d.contexto.semana_academica}</b>{d.calendario.num_semanas ? ` de ${d.calendario.num_semanas}` : ""}</> : d.contexto.estado_semestre === "finalizado" ? " · finalizado" : d.contexto.estado_semestre === "sin_iniciar" ? " · sin iniciar" : ""} · corte <b>{fecha(d.contexto.fecha_corte)}</b> (hora de Bogotá)</p>}
           </div>
-          {anteriores.length > 0 && (
+          {!admin && anteriores.length > 0 && (
             <label className="b2-dsp-sel">
               <span>Semestre</span>
               <select className="b2-select" value={semestre} onChange={(e) => setSemestre(e.target.value)} data-testid="desempeno-semestre">
@@ -321,11 +331,11 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
 
         {d && ind && !cargando && (
           <div className="b2-dsp-pad">
-            {d.contexto.solo_lectura && <div className="b2-callout b2-dsp-hist" role="status"><strong>Consulta de un semestre anterior</strong><p>Solo lectura: los valores corresponden al semestre {d.contexto.semestre} y no habilitan acciones.</p></div>}
+            {(admin ? d.contexto.historico : d.contexto.solo_lectura) && <div className="b2-callout b2-dsp-hist" role="status"><strong>Consulta de un semestre anterior</strong><p>Solo lectura: los valores corresponden al semestre {d.contexto.semestre} y no habilitan acciones.</p></div>}
             {d.contexto.sin_matriz ? (
               <div className="b2-callout" role="status" data-testid="desempeno-sin-matriz">
-                <strong>{d.periodo?.coincide === false ? (d.periodo.semestre ? `Sin actividades en el semestre ${d.periodo.semestre}` : "Sin semestre activo") : "Aún no tienes una matriz asignada"}</strong>
-                <p>{d.periodo?.coincide === false ? d.contexto.motivo : "Cuando coordinación te asigne un grupo de matriz, aquí verás tu avance, tus metas, tus vencimientos y tus próximas entregas."}</p>
+                <strong>{admin ? `Sin matriz en el semestre ${d.contexto.semestre ?? ""}`.trim() : d.periodo?.coincide === false ? (d.periodo.semestre ? `Sin actividades en el semestre ${d.periodo.semestre}` : "Sin semestre activo") : "Aún no tienes una matriz asignada"}</strong>
+                <p>{admin ? d.contexto.motivo ?? "El docente no tiene matriz asignada en este semestre." : d.periodo?.coincide === false ? d.contexto.motivo : "Cuando coordinación te asigne un grupo de matriz, aquí verás tu avance, tus metas, tus vencimientos y tus próximas entregas."}</p>
               </div>
             ) : (
               <div className="b2-dsp-grid">
@@ -356,22 +366,23 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
                   {tendencia && aplica && <p className="b2-dsp-tend" data-t={d.tendencia.tendencia ?? undefined}>{tendencia}</p>}
                 </div>
 
-                <ul className="b2-dsp-msj" data-area="mensajes" aria-label="Mensajes de desempeño">
+                <ul className="b2-dsp-msj" data-area="mensajes" aria-label={admin ? "Mensajes que ve el docente" : "Mensajes de desempeño"}>
+                  {admin && <li className="b2-dsp-msj-t" data-testid="mensajes-docente">Mensajes que ve el docente en su panel</li>}
                   {d.mensajes.map((m) => (
                     <li key={m.id} data-tono={m.tono}>
                       <i aria-hidden="true">{ICONO_TONO[m.tono]}</i>
-                      <span>{m.texto}<small>{etiquetaResponsable(m.responsable)}</small></span>
+                      <span>{m.texto}<small>{admin && m.responsable === "docente" ? "Depende del docente" : etiquetaResponsable(m.responsable)}</small></span>
                     </li>
                   ))}
                 </ul>
 
                 <div className="b2-dsp-acc" data-area="acciones">
                   <h3>Acciones prioritarias</h3>
-                  {d.acciones.solo_lectura && <p className="b2-dsp-vacio">Consulta histórica: sin acciones.</p>}
+                  {d.acciones.solo_lectura && <p className="b2-dsp-vacio">{admin ? "Vista de consulta: las acciones las realiza el docente desde su panel." : "Consulta histórica: sin acciones."}</p>}
                   <div className="b2-dsp-acc-cols">
                     <div>
-                      <p className="b2-dsp-quien">Depende de ti</p>
-                      {Object.values(d.acciones.docente).every((l) => l.total === 0) ? <p className="b2-dsp-vacio">No tienes acciones pendientes en este momento.</p> : <>
+                      <p className="b2-dsp-quien">{admin ? "Depende del docente" : "Depende de ti"}</p>
+                      {Object.values(d.acciones.docente).every((l) => l.total === 0) ? <p className="b2-dsp-vacio">{admin ? "El docente no tiene acciones pendientes." : "No tienes acciones pendientes en este momento."}</p> : <>
                       <ListaAccion titulo="Vencidos" lista={d.acciones.docente.vencidos} vacio="Sin entregables vencidos." onIr={ir} />
                       <ListaAccion titulo="Observados por corregir" lista={d.acciones.docente.observados} vacio="Sin observaciones pendientes." onIr={ir} />
                       <ListaAccion titulo={`Vencen en los próximos ${d.acciones.dias_proximos} días`} lista={d.acciones.docente.proximos} vacio="Sin vencimientos próximos." onIr={ir} />
@@ -381,7 +392,7 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
                     <div>
                       <p className="b2-dsp-quien">Depende de la revisión institucional</p>
                       {revisionListas.map(([k, l]) => <ListaAccion key={k} titulo={tituloRev[k] ?? k} lista={l} vacio="Nada en espera de revisión." onIr={ir} />)}
-                      <p className="b2-dsp-fuente">Estos entregables ya los enviaste: su aprobación depende de pasantes, analistas o coordinación, no de una acción tuya.</p>
+                      <p className="b2-dsp-fuente">{admin ? "Entregables ya enviados por el docente: su aprobación depende de pasantes, analistas o coordinación." : "Estos entregables ya los enviaste: su aprobación depende de pasantes, analistas o coordinación, no de una acción tuya."}</p>
                     </div>
                   </div>
                 </div>
@@ -391,7 +402,7 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
                     evolucion={d.evolucion}
                     meses={d.calendario.meses}
                     semanaActual={d.contexto.semana_academica}
-                    pregunta="¿Cómo ha evolucionado mi desempeño?"
+                    pregunta={admin ? "¿Cómo ha evolucionado el desempeño del docente?" : "¿Cómo ha evolucionado mi desempeño?"}
                     nota="Avance real (aprobados) frente al esperado, acumulados por semana o mes del calendario académico."
                   />
                 </div>
@@ -400,10 +411,10 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
           </div>
         )}
       </section>
-      {d && !cargando && !error && !d.contexto.sin_matriz && <MisMetas d={d} onIr={ir} />}
+      {d && !cargando && !error && !d.contexto.sin_matriz && <MisMetas d={d} onIr={ir} admin={admin} />}
       {d && !cargando && !error && !d.contexto.sin_matriz && (
-                <section className="b2-card b2-dsp b2-dsp-comp" aria-label="Mis entregables" data-testid="mis-entregables"><div className="b2-dsp-pad">
-                  <h3>Mis entregables</h3>
+                <section className="b2-card b2-dsp b2-dsp-comp" aria-label={admin ? "Entregables del docente" : "Mis entregables"} data-testid="mis-entregables"><div className="b2-dsp-pad">
+                  <h3>{admin ? "Entregables del docente" : "Mis entregables"}</h3>
                   <ApiladaH segmentos={segmentos} total={d.complementarios.particion.programados} etiqueta="Estado de tus entregables programados" />
                   <dl className="b2-dsp-dl b2-dsp-dl-c">
                     <div><dt>Programados</dt><dd>{d.complementarios.particion.programados}</dd></div>
@@ -419,7 +430,7 @@ export function DesempenoDocente({ docenteId, recarga = 0 }: { docenteId: number
         </div></section>
       )}
       {d && !cargando && !error && d.contexto.sin_matriz && d.metas && (
-        <section className="b2-card b2-dsp" data-testid="mis-indicadores"><div className="b2-card-h"><h2>Mis indicadores y avances</h2></div><p className="b2-dsp-vacio b2-dsp-pad">{d.metas.motivo ?? "No hay metas asignadas en este semestre."}</p></section>
+        <section className="b2-card b2-dsp" data-testid="mis-indicadores"><div className="b2-card-h"><h2>{admin ? "Indicadores y avances del docente" : "Mis indicadores y avances"}</h2></div><p className="b2-dsp-vacio b2-dsp-pad">{d.metas.motivo ?? "No hay metas asignadas en este semestre."}</p></section>
       )}
     </>
   );

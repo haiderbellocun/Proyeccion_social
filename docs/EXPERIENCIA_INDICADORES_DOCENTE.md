@@ -216,7 +216,7 @@ La vista del semestre consultado ya resuelve el grupo con `docente_grupo_matriz`
 5. **Versionado de metas:** sin historial (§7).
 6. **Umbral de tendencia** (±0,5 pp sobre la brecha): es operativo y puede ajustarse.
 7. «Avance por mes» (fase 5) y la vista mensual de la evolución se solapan parcialmente: el primero muestra el estado actual por mes y la segunda el acumulado histórico. Se conservan ambos.
-8. Las vistas de administración no tienen todavía un panel visual de desempeño. La ruta `/admin/docentes/:id/desempeno` garantiza las mismas cifras y puede reutilizar el componente en una fase posterior.
+8. ~~Las vistas de administración no tienen todavía un panel visual de desempeño.~~ Resuelto en la fase 7: `DesempenoDocente` tiene `modo="admin"` (solo lectura, sin acciones del docente) y se usa en el reporte individual de `/admin/informes`. `/admin/docentes/:id/desempeno` añade el bloque `docente` (nombre, programa y escuela vigentes, grupo). Las metas del panel y las de los consolidados salen del mismo `nucleoMeta`. Ver `REPORTES_INSTITUCIONALES_Y_DOCENTES.md`.
 
 ## 12. Migraciones
 

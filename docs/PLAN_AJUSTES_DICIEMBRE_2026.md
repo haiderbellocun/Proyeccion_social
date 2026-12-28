@@ -4,7 +4,7 @@
 |---|---|
 | Diagnóstico | 22-dic-2026, sobre `integracion-bloque1-main` (HEAD `5502be8`) |
 | Rama de trabajo | `feat/ajustes-proysocial-diciembre-2026` (creada desde `integracion-bloque1-main` el 22-dic-2026) |
-| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) en commit `37d725c`, flujo APAGADO por omisión · Fase 5 (calendario dinámico y aislamiento semestral) en commit `7553561` · Fase 6 (experiencia de indicadores del docente y metas del semestre) implementada y probada en local, sin commit y sin migraciones** · REQ-01 implementado (con medición de convenios pendiente de ratificación); REQ-02 implementado; REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
+| Estado | **Fase 0 cerrada · Fase 1 en commit `3e67280` · Fase 2 en commit `f74d508` · Fase 3 en commit `fc87c09` · Fase 4A (diseño y máquina de transiciones) en commit `b7ef846` · Fase 4B (migración fase31, persistencia y flujo de preaprobación) en commit `37d725c`, flujo APAGADO por omisión · Fase 5 (calendario dinámico y aislamiento semestral) en commit `7553561` · Fase 6 (experiencia de indicadores del docente y metas del semestre) en commit `8b0d30e` · Fase 7 (reportes institucionales, seguimiento semanal y reporte individual) implementada y probada en local, sin commit y sin migraciones** · REQ-01 implementado (con medición de convenios pendiente de ratificación); REQ-02 implementado; REQ-03 implementado (alcance por escuela pendiente de autorización); REQ-04 implementado; REQ-05 parcial; REQ-06 implementado (activación pendiente); demás REQ sin implementar |
 | Alcance | Código y pruebas locales. Sin despliegue, sin GCP, sin Cloud SQL, sin bases remotas, sin datos reales |
 
 > **Fuente de los requerimientos.** REQ-01…REQ-09 provienen del resumen de requerimientos socializados el martes 15 de diciembre de 2026, suministrado por el responsable del proyecto. **No es un acta formal firmada**: cualquier criterio marcado «por confirmar» debe ratificarse antes de implementarse.
@@ -15,7 +15,7 @@
 
 | Elemento | Estado |
 |---|---|
-| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: `37d725c`. Fase 5: `7553561` (sincronizada con `origin`). Fase 6: cambios locales sin commit |
+| Rama activa | `feat/ajustes-proysocial-diciembre-2026`, sincronizada con `origin` en `f74d508`. Fase 1: `3e67280`. Fase 2: `f74d508`. Fase 3: `fc87c09`. Fase 4A: `b7ef846`. Fase 4B: `37d725c`. Fase 5: `7553561`. Fase 6: `8b0d30e` (sincronizada con `origin`). Fase 7: cambios locales sin commit |
 | Rama base | `integracion-bloque1-main` (`5502be8`), sincronizada con `origin` |
 | Stash | `stash@{0}` propuesta QA con invitaciones (descartada el 2-dic), intacta |
 | `gateway/` | **Excluida localmente** con `.git/info/exclude` (no con `.gitignore`, que es versionado). Ver 1.1 |
@@ -294,6 +294,7 @@ Criterios comunes a todos:
 | Aceptación | Por semestre y semana: cada escuela con sus docentes y % de avance semanal y acumulado, totales ponderados, exportable; cifras idénticas a Seguimiento |
 | Pruebas | Integración (permisos y alcance por rol, ponderación con datos conocidos), contrato contra `/admin/seguimiento`, E2E con capturas |
 | Fase | 3C |
+| Avance (24-dic, fase 7) | **Implementado sin migraciones:** `GET /admin/informes`, `/admin/informes/semanal` y `/admin/informes/exportar` (Excel y PDF sin dependencias nuevas), con el permiso existente `reportes.exportar`. Pantalla `/admin/informes`: institución → escuela → programa → docente, consolidados ponderados, comparativos, evolución semanal y mensual, metas por unidad y seguimiento semanal (acumulado al corte, movimiento de la semana y estado actual separados). Gestor y analista: solo sus docentes y el semestre activo. **Pendiente de autorización:** alcance por escuela (coordinadores de escuela, Dirección de Relacionamiento Externo) y clasificación histórica de escuela y programa (hoy, la vigente, declarada). Pruebas: unidad 10, integración 21, frontend 8, E2E 44. Ver `docs/REPORTES_INSTITUCIONALES_Y_DOCENTES.md` |
 
 #### REQ-04 · Informe individual de progreso de un docente
 
@@ -307,6 +308,7 @@ Criterios comunes a todos:
 | Aceptación | Un perfil autorizado elige un docente de su alcance y obtiene su informe del semestre con las mismas cifras que Seguimiento; fuera de alcance → 404 |
 | Pruebas | Integración de alcance (analista/gestor/pasante), E2E de generación, prueba de igualdad de cifras |
 | Fase | 3C |
+| Avance (24-dic, fase 7) | **Implementado:** reporte individual en `/admin/informes?docente=:id` con el panel de la fase 6 en modo de consulta (`GET /admin/docentes/:id/desempeno`, más el bloque `docente`). Cifras idénticas a la vista del docente y a su fila en el consolidado (prueba de integración). Exportable a Excel y PDF. Fuera de alcance → 404 |
 
 #### REQ-05 · Permisos por perfil
 

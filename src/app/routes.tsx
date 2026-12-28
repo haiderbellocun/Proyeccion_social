@@ -23,6 +23,7 @@ const SystemAdmin = lazy(() => import("./pages/SystemAdmin"));
 const IndicadoresGrupo = lazy(() => import("./pages/IndicadoresGrupo"));
 const AdminMatrizDocente = lazy(() => import("./pages/AdminMatrizDocente"));
 const AvanceConsolidado = lazy(() => import("./pages/AvanceConsolidado"));
+const ReportesInstitucionales = lazy(() => import("./pages/ReportesInstitucionales"));
 const ImportarMatriz = lazy(() => import("./pages/ImportarMatriz"));
 const Responsables = lazy(() => import("./pages/Responsables"));
 
@@ -63,6 +64,7 @@ export const router = createBrowserRouter([
       { path: "revision", element: P("revision", ReportReview) },
       { path: "reportes", element: P("reportes", ReportsMetrics) },
       { path: "avance", element: P("avance", AvanceConsolidado) },
+      { path: "informes", element: P("informes", ReportesInstitucionales) },
       { path: "responsables", element: P("responsables", Responsables) },
       { path: "docentes/:docenteId/matriz", element: P("docentes/:docenteId/matriz", AdminMatrizDocente) },
       { path: "indicadores", element: P("indicadores", IndicadoresGrupo) },

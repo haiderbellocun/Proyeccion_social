@@ -195,3 +195,13 @@ Presente en cada fila de docente, grupo, programa, regional y consolidado de las
   - si falta `aprobado_en`, se usa el último evento de aprobación de `entregable_eventos`;
   - los cortes anteriores a la última reapertura de un entregable se marcan `fiable: false`.
 - **Metas institucionales:** se informan aparte del cumplimiento de entregables y nunca se combinan con él. Ver `docs/EXPERIENCIA_INDICADORES_DOCENTE.md` §6.
+
+## Fase 7 · Reportes institucionales (composición, sin cambios de fórmula)
+
+- Los consolidados de institución, escuela y programa se calculan con `consolidar(conteosDe(metricasConNulos(...)))`: Σ numeradores ÷ Σ denominadores. **Nunca** se promedian porcentajes; la suma de las escuelas es el total (prueba de integración 1 y 7).
+- `cumplimientoAlCorte(items, corte)` (nueva, en `matrizService.js`) da el cumplimiento a una fecha pasada con la misma regla de exigibilidad (`esExigible`). Cuenta un aprobado solo si su fecha de aprobación en Bogotá es anterior o igual al corte. Con `corte = hoy` coincide con `indicadores.cumplimiento_pct` (prueba unitaria y de integración 12).
+- `corteSemana(calendario, w, hoy)` expone `corteDeSemana` sin cambiarlo.
+- El reporte semanal separa el **acumulado** al corte (motor canónico), el **movimiento** de la semana (aprobados por su fecha, primeros envíos) y el **estado actual** (al día de hoy). Un corte no reconstruible devuelve `null` y se muestra como «No reconstruible»; no se rellena con el estado actual.
+- Metas consolidadas por unidad: `% = Σ min(valor, meta) ÷ Σ meta`, sin mezclar unidades. Convenios: avance no disponible.
+- Rendimiento: `fechaBogota` reutiliza un único `Intl.DateTimeFormat` y una memoria acotada de conversiones. Resultado idéntico; con 1 500 docentes, el reporte institucional pasa de 12,9 s a 0,86 s.
+- Detalle: `docs/REPORTES_INSTITUCIONALES_Y_DOCENTES.md`.

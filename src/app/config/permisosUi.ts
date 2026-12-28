@@ -13,6 +13,8 @@ export const PANTALLAS_ADMIN: ReadonlyArray<{ ruta: RegExp; permiso: string }> =
   { ruta: /^\/admin\/revision(\/|$)/, permiso: "revision.consultar" },
   { ruta: /^\/admin\/reportes(\/|$)/, permiso: "panel.global" },
   { ruta: /^\/admin\/avance(\/|$)/, permiso: "seguimiento.consultar" },
+  // Fase 7: reportes institucionales con el permiso ya existente reportes.exportar (admin, coordinación, gestor, analista; sin pasante).
+  { ruta: /^\/admin\/informes(\/|$)/, permiso: "reportes.exportar" },
   { ruta: /^\/admin\/responsables(\/|$)/, permiso: "responsables.consultar" },
   { ruta: /^\/admin\/docentes\/[^/]+\/matriz(\/|$)/, permiso: "docentes.consultar" },
   { ruta: /^\/admin\/indicadores(\/|$)/, permiso: "panel.global" },

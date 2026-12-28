@@ -20,7 +20,7 @@ export interface Modulo {
 
 export const MODULOS_ADMIN: Modulo[] = [
   { id: "panel", to: "/admin", label: "Panel", corto: "Panel", icono: IPanel, activo: (p) => p === "/admin" || p === "/admin/", permiso: "panel.global" },
-  { id: "seguimiento", to: "/admin/avance", label: "Seguimiento", corto: "Seguimiento", icono: ISeguimiento, activo: (p) => p.startsWith("/admin/avance") || p.startsWith("/admin/docentes/"), permiso: "seguimiento.consultar" },
+  { id: "seguimiento", to: "/admin/avance", label: "Seguimiento", corto: "Seguimiento", icono: ISeguimiento, activo: (p) => p.startsWith("/admin/avance") || p.startsWith("/admin/docentes/") || p.startsWith("/admin/informes"), permiso: "seguimiento.consultar" },
   { id: "responsables", to: "/admin/responsables", label: "Responsables", corto: "Responsables", icono: IDocentes, activo: (p) => p.startsWith("/admin/responsables"), permiso: "responsables.consultar" },
   { id: "revision", to: "/admin/revision", label: "Revisión", corto: "Revisión", icono: IRevision, activo: (p) => p.startsWith("/admin/revision"), permiso: "revision.consultar" },
   { id: "indicadores", to: "/admin/indicadores", label: "Indicadores y reportes", corto: "Reportes", icono: IIndicadores, activo: (p) => p.startsWith("/admin/indicadores") || p.startsWith("/admin/reportes"), permiso: "panel.global" },
@@ -50,7 +50,7 @@ const sistemaTab = (tab: string, label: string, icono: Icono): ItemLateral => ({
 });
 const PERMISO_RUTA: Record<string, string> = {
   "/admin/importar-matriz": "sistema.administrar", "/admin/sistema": "sistema.administrar", "/admin/revision": "revision.consultar",
-  "/admin/avance": "seguimiento.consultar", "/admin/indicadores": "panel.global", "/admin/reportes": "panel.global", "/admin/responsables": "responsables.consultar",
+  "/admin/avance": "seguimiento.consultar", "/admin/informes": "reportes.exportar", "/admin/indicadores": "panel.global", "/admin/reportes": "panel.global", "/admin/responsables": "responsables.consultar",
 };
 const ruta = (to: string, label: string, icono: Icono, exacta = false): ItemLateral => ({
   to,
@@ -80,10 +80,10 @@ export function lateralPara(pathname: string): ItemLateral[][] {
     return [[ruta("/admin/importar-matriz", "Importar matriz", IImportar), ruta("/admin/sistema", "Administración del sistema", IAdmin, true)]];
   }
   if (pathname.startsWith("/admin/indicadores") || pathname.startsWith("/admin/reportes")) {
-    return [[ruta("/admin/indicadores", "Indicadores del grupo", IIndicadores), ruta("/admin/reportes", "Reportes y métricas", IColumnas)]];
+    return [[ruta("/admin/indicadores", "Indicadores del grupo", IIndicadores), ruta("/admin/reportes", "Reportes y métricas", IColumnas), ruta("/admin/informes", "Reportes institucionales", IColumnas)]];
   }
-  if (pathname.startsWith("/admin/avance") || pathname.startsWith("/admin/docentes/") || pathname.startsWith("/admin/responsables")) {
-    return [[ruta("/admin/avance", "Avance consolidado", ISeguimiento), ruta("/admin/responsables", "Responsables de docentes", IDocentes), ruta("/admin/revision", "Cola de revisión", ICola)], [ruta("/admin/importar-matriz", "Importar matriz", IImportar)]];
+  if (pathname.startsWith("/admin/avance") || pathname.startsWith("/admin/docentes/") || pathname.startsWith("/admin/responsables") || pathname.startsWith("/admin/informes")) {
+    return [[ruta("/admin/avance", "Avance consolidado", ISeguimiento), ruta("/admin/informes", "Reportes institucionales", IColumnas), ruta("/admin/responsables", "Responsables de docentes", IDocentes), ruta("/admin/revision", "Cola de revisión", ICola)], [ruta("/admin/importar-matriz", "Importar matriz", IImportar)]];
   }
   if (pathname.startsWith("/admin/revision")) {
     return [[ruta("/admin/revision", "Cola de revisión", ICola), ruta("/admin/avance", "Avance por docente", IDocentes)]];

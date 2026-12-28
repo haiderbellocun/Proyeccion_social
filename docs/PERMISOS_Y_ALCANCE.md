@@ -221,3 +221,15 @@ Sin permisos nuevos ni cambios en la matriz de permisos. Se cierran huecos de al
 | `/admin/proyectos`, `/proyectos/:id/docentes`, `/docentes/:id/iniciativas` | Solo iniciativas con actividad en el semestre activo | Todas |
 | `/admin/seguimiento?semestre=<anterior>` | 403 (fase 3) | Incluye a los docentes que cambiaron de grupo (historial) |
 | `/docente/:id/matriz?semestre=` | — | El propio docente: sus semestres con matriz, solo lectura; sin matriz → 404 `SEMESTRE_SIN_MATRIZ` |
+
+## 13. Fase 7 (reportes institucionales)
+
+Sin permisos ni roles nuevos. `reportes.exportar`, que ya estaba declarado (administración, coordinación, gestor y analista), pasa a tener rutas:
+
+| Ruta | Permiso | Gestor y analista | Pasante y docente |
+|---|---|---|---|
+| `GET /admin/informes`, `/admin/informes/semanal`, `/admin/informes/exportar` | `reportes.exportar` | Solo sus docentes asignados y el semestre activo. Otro semestre → 403. Escuela, programa o docente sin asignados → 404. El alcance se aplica **antes** de agregar | 403 |
+| `/admin/informes` (pantalla) | `reportes.exportar` (`PANTALLAS_ADMIN`, riel lateral) | Igual | Sin acceso |
+
+- La exportación aplica los mismos filtros y el mismo alcance que la consulta. Lo que está fuera de alcance se rechaza sin generar archivo.
+- No existen roles de coordinador de escuela ni de Dirección de Relacionamiento Externo, ni una relación usuario–escuela. El diseño propuesto (`usuario_escuela`, alcance por escuela) está en `REPORTES_INSTITUCIONALES_Y_DOCENTES.md` §9 y **requiere autorización**.

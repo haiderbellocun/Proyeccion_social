@@ -12,6 +12,7 @@ test("cada pantalla de routes.tsx conserva el permiso que tenía (el mapa es la 
   const esperado: Record<string, string> = {
     revision: "revision.consultar", reportes: "panel.global", avance: "seguimiento.consultar", responsables: "responsables.consultar",
     "docentes/:docenteId/matriz": "docentes.consultar", indicadores: "panel.global", "importar-matriz": "sistema.administrar", sistema: "sistema.administrar",
+    informes: "reportes.exportar", // fase 7
   };
   const rutas = readFileSync(new URL("../../src/app/routes.tsx", import.meta.url), "utf8");
   const usadas = [...rutas.matchAll(/element: P\("([^"]+)"/g)].map((m) => m[1]);

@@ -24,9 +24,11 @@ import {
 } from "../services/matrizService.js";
 import { aplicarRevisionAdmin, decidirRevisionConFlujo, reabrirEntregable } from "../services/entregableWorkflowService.js";
 import { esquemaPreaprobacion, exigirFlujoCoherente, flujosActivos } from "../services/flujoPreaprobacion.js";
-import { cargarDesempeno } from "../services/desempenoDocente.js";
+import { cargarVistaAdmin, desempenoAdminDocente, periodoAdmin } from "../services/desempenoDocente.js";
 import { consolidar, indicadoresDesdeConteos } from "../services/indicadores.js";
 import { consultarSeguimiento, consultarSeguimientoDocente } from "../services/seguimientoService.js";
+import { consultarReporte, consultarSemanal } from "../services/reportesService.js";
+import { exportarReporte } from "../services/exportacionReportes.js";
 import { sqlIniciativaConActividad } from "../services/semestreAlcance.js";
 import {
   cambiarGrupoTx,
@@ -89,25 +91,8 @@ const monthLabelFromWeek = (semesterStart, week) => {
  *   · administración y coordinación: `?semestre=` (con el historial de grupos de fase28) o, sin parámetro, el grupo vigente (como antes).
  * Un docente sin matriz en el semestre consultado devuelve ítems vacíos con el calendario de ese semestre (no 404).
  */
-async function loadAdminMatrix(docenteId, req, db = pool) {
-  const hoy = hoyBogota();
-  let codigo = leerSemestreParam(req?.query);
-  if (!codigo && req?.alcance?.global === false) codigo = req.alcance.semestre ?? (await semestreActivo(db));
-  const sem = codigo ? await resolverSemestre(db, codigo) : null;
-  const [entry] = await loadMatrixForDocentes(db, { docenteId, semestre: sem?.codigo ?? null, hoy });
-  if (entry) return { ...entry, hoy, semestre_consultado: sem?.codigo ?? entry.docente?.semestre ?? null };
-  if (!sem) return null;
-  const existe = await db.query(`SELECT 1 FROM usuarios WHERE id = $1 AND rol = 'docente'`, [docenteId]);
-  if (existe.rowCount === 0) return null;
-  return { docente: { id: docenteId, semestre: null }, calendario: sem.calendario, items: [], hoy, semestre_consultado: sem.codigo, sin_matriz: true };
-}
-
-/** Bloque `periodo` de las vistas de matriz de /admin (Fase 5). */
-const periodoAdmin = (vista) => ({
-  semestre: vista.semestre_consultado ?? null,
-  sin_matriz: vista.sin_matriz === true,
-  motivo: vista.sin_matriz ? `El docente no tiene matriz asignada en el semestre ${vista.semestre_consultado}.` : null,
-});
+// Fase 7: la vista de matriz de /admin vive en services/desempenoDocente.js (cargarVistaAdmin) para que el reporte individual use la misma.
+const loadAdminMatrix = (docenteId, req, db = pool) => cargarVistaAdmin(db, docenteId, { query: req?.query, alcance: req?.alcance, semestreActivo });
 
 /**
  * Fase 5: semestre fijo de los perfiles con alcance (sin histórico): el activo. Se usa para exigir ACTIVIDAD de una iniciativa al listarla y
@@ -4333,14 +4318,10 @@ router.get("/docentes/:docenteId/desempeno", async (req, res) => {
   const docenteId = Number(req.params.docenteId);
   if (!docenteId) return res.status(400).json({ error: "id de docente inválido" });
   try {
-    const vista = await loadAdminMatrix(docenteId, req);
-    if (!vista) return res.status(404).json({ error: "docente no encontrado" });
-    const sinMatriz = vista.sin_matriz === true || (vista.items.length === 0 && vista.docente?.grupo_id == null);
-    const datos = await cargarDesempeno(pool, vista, {
-      flujo: (await flujosActivos(pool)).preaprobacion,
-      contexto: { historico: vista.semestre_consultado != null && vista.semestre_consultado !== (await semestreActivo(pool)), solo_lectura: true, sin_matriz: sinMatriz, motivo: sinMatriz ? periodoAdmin(vista).motivo ?? "El docente no tiene matriz asignada." : null },
-    });
-    res.json({ ...datos, periodo: periodoAdmin(vista) });
+    // Fase 7: mismo servicio que el reporte individual y su exportación (desempenoAdminDocente); agrega el bloque `docente` (aditivo).
+    const datos = await desempenoAdminDocente(pool, docenteId, { query: req.query, alcance: req.alcance, semestreActivo, flujo: (await flujosActivos(pool)).preaprobacion });
+    if (!datos) return res.status(404).json({ error: "docente no encontrado" });
+    res.json(datos);
   } catch (error) {
     responderError(res, error, "Error en GET /admin/docentes/:docenteId/desempeno");
   }
@@ -4694,6 +4675,38 @@ router.get("/seguimiento", async (req, res) => {
     res.json(await consultarSeguimiento(pool, req.query, { alcance: req.alcance }));
   } catch (error) {
     responderError(res, error, "Error en GET /admin/seguimiento");
+  }
+});
+
+// Fase 7 · Reportes institucionales (institución → escuela → programa → docente) y seguimiento semanal. Permiso reportes.exportar
+// (admin, coordinación, gestor, analista; el pasante no) y el alcance de la guardia: gestor y analista, solo sus docentes y el semestre activo.
+router.get("/informes", async (req, res) => {
+  try {
+    res.json(await consultarReporte(pool, req.query, { alcance: req.alcance, flujo: req.flujos?.preaprobacion === true, semestreActivo }));
+  } catch (error) {
+    responderError(res, error, "Error en GET /admin/informes");
+  }
+});
+
+router.get("/informes/semanal", async (req, res) => {
+  try {
+    res.json(await consultarSemanal(pool, req.query, { alcance: req.alcance, flujo: req.flujos?.preaprobacion === true, semestreActivo }));
+  } catch (error) {
+    responderError(res, error, "Error en GET /admin/informes/semanal");
+  }
+});
+
+// Exportación (Excel o PDF) con exactamente el alcance y los filtros de la consulta. nivel=institucional|escuela|programa|semanal|docente.
+router.get("/informes/exportar", async (req, res) => {
+  try {
+    const archivo = await exportarReporte(pool, req.query, { alcance: req.alcance, flujo: req.flujos?.preaprobacion === true, semestreActivo, usuario: req.user });
+    res.setHeader("Content-Type", archivo.tipo);
+    res.setHeader("Content-Disposition", `attachment; filename="${archivo.nombre}"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(archivo.contenido);
+  } catch (error) {
+    responderError(res, error, "Error en GET /admin/informes/exportar");
   }
 });
 

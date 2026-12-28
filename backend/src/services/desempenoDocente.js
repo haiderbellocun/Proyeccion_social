@@ -11,11 +11,12 @@ import {
   evolucionMensual,
   fechaBogota,
   hoyBogota,
+  loadMatrixForDocentes,
   pctONull,
   round1,
   sumarDias,
 } from "./matrizService.js";
-import { sqlIniciativaConActividad } from "./semestreAlcance.js";
+import { leerSemestreParam, resolverSemestre, sqlIniciativaConActividad } from "./semestreAlcance.js";
 
 /** Días hacia adelante que cuentan como «próximo vencimiento». */
 export const DIAS_PROXIMOS = 14;
@@ -40,7 +41,7 @@ export const fechaLarga = (iso) =>
 const masReciente = (...vals) => vals.filter(Boolean).sort().at(-1) ?? null;
 
 /** Fecha de aprobación utilizable para el histórico: la del registro o, si falta, la del último evento de aprobación (entregable_eventos). */
-function prepararParaHistorico(items, eventos) {
+export function prepararParaHistorico(items, eventos) {
   return items.map((i) => {
     const ev = i.entregable_id != null ? eventos.get(i.entregable_id) : null;
     if (!ev || i.aprobado_en || i.revisado_en || !i.clasificacion?.aprobado || !ev.ultima_aprobacion) return i;
@@ -249,19 +250,40 @@ function avanceDeMeta(def, { metricasLinea, itemsLinea, iniciativas }) {
   };
 }
 
+/**
+ * Fase 7 · Núcleo numérico de UNA meta (meta, avance verificable, pendiente, %, brecha frente al esperado y estado). Lo usan el detalle del
+ * docente (metasDelSemestre) y los consolidados de reportes (resumenMetasDocente), así que ambos dan exactamente las mismas cifras.
+ */
+export function nucleoMeta(def, { grupo, items, iniciativas, hoy, contexto = {} }) {
+  const meta = Number(grupo?.[def.campo]) || 0;
+  const itemsLinea = items.filter((i) => def.linea(i.categoria));
+  const metricasLinea = calcularMetricas(itemsLinea, hoy, { semestre: contexto.semestre ?? null, fecha_corte: contexto.fecha_corte ?? hoy, semana_academica: contexto.semana_academica ?? null });
+  const avance = avanceDeMeta(def, { metricasLinea, itemsLinea, iniciativas });
+  const valor = avance.disponible ? avance.valor : null;
+  const pct = avance.disponible && meta > 0 ? pctONull(valor, meta) : null;
+  const pendiente = avance.disponible && meta > 0 ? round1(Math.max(meta - valor, 0)) : null;
+  const brechaEsperado = avance.disponible && avance.esperado?.disponible ? round1(valor - avance.esperado.valor) : null;
+  const estado = meta <= 0 ? "no_asignada" : !avance.disponible ? "avance_no_disponible" : valor >= meta ? "meta_alcanzada" : "en_progreso";
+  return { meta, itemsLinea, metricasLinea, avance, valor, pct, pendiente, brechaEsperado, estado };
+}
+
+/** Fase 7 · Resumen compacto de las metas de un docente (sin detalle ni series): base de los consolidados por programa, escuela e institución. */
+export function resumenMetasDocente({ grupo, items, iniciativas, hoy, contexto = {} }) {
+  if (!grupo) return null;
+  return DEFINICION_METAS.map((def) => {
+    const n = nucleoMeta(def, { grupo, items, iniciativas, hoy, contexto });
+    return {
+      clave: def.clave, unidad: def.unidad, meta: n.meta, asignada: n.meta > 0, disponible: n.avance.disponible, verificacion: n.avance.verificacion ?? null,
+      valor: n.valor, pendiente: n.pendiente, porcentaje: n.pct, esperado: n.avance.esperado?.disponible ? n.avance.esperado.valor : null, estado: n.estado,
+    };
+  });
+}
+
 /** Metas del grupo del semestre consultado, con detalle y trazabilidad por meta. */
 export function metasDelSemestre({ grupo, items, iniciativas, hoy, contexto, calendario, eventos, flujo, soloLectura }) {
   if (!grupo) return { disponible: false, motivo: "No tienes un grupo de matriz en este semestre: no hay metas asignadas.", grupo: null, items: [] };
   const metas = DEFINICION_METAS.map((def) => {
-    const meta = Number(grupo[def.campo]) || 0;
-    const itemsLinea = items.filter((i) => def.linea(i.categoria));
-    const metricasLinea = calcularMetricas(itemsLinea, hoy, { semestre: contexto.semestre, fecha_corte: contexto.fecha_corte, semana_academica: contexto.semana_academica });
-    const avance = avanceDeMeta(def, { metricasLinea, itemsLinea, iniciativas });
-    const valor = avance.disponible ? avance.valor : null;
-    const pct = avance.disponible && meta > 0 ? pctONull(valor, meta) : null;
-    const pendiente = avance.disponible && meta > 0 ? round1(Math.max(meta - valor, 0)) : null;
-    const brechaEsperado = avance.disponible && avance.esperado?.disponible ? round1(valor - avance.esperado.valor) : null;
-    const estado = meta <= 0 ? "no_asignada" : !avance.disponible ? "avance_no_disponible" : valor >= meta ? "meta_alcanzada" : "en_progreso";
+    const { meta, itemsLinea, metricasLinea, avance, valor, pct, pendiente, brechaEsperado, estado } = nucleoMeta(def, { grupo, items, iniciativas, hoy, contexto });
     const k = (i) => i.clasificacion ?? {};
     const vinculadasLinea = new Map();
     for (const i of itemsLinea) {
@@ -367,6 +389,49 @@ export function armarDesempeno({ items, calendario, hoy = hoyBogota(), grupo = n
  * docente y quienes lo consultan ven exactamente los mismos ítems (mismo semestre, mismo grupo histórico, misma fecha de corte).
  * 3 consultas fijas (grupo, iniciativas, eventos): sin N+1.
  */
+// ───────── Cargadores por lotes (una consulta por tipo de dato, sin N+1). Fase 7: los usan también los reportes consolidados. ─────────
+const SQL_GRUPO = `SELECT id, nombre, semestre, horas_totales, num_proyectos, num_actividades, num_convenios_nuevos, num_convenios_dinamizados FROM grupos_matriz`;
+
+/** Map id → grupo (metas institucionales) de los grupos indicados. */
+export async function cargarGrupos(db, grupoIds) {
+  const ids = [...new Set([...grupoIds].map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return new Map();
+  const { rows } = await db.query(`${SQL_GRUPO} WHERE id = ANY($1::int[])`, [ids]);
+  return new Map(rows.map((g) => [Number(g.id), g]));
+}
+
+/** Map docente → iniciativas con actividad en el semestre en las que es responsable o colaborador (mismo criterio en el detalle y en los consolidados). */
+export async function cargarIniciativas(db, docenteIds, semestre) {
+  const ids = [...new Set([...docenteIds].map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const mapa = new Map(ids.map((id) => [id, []]));
+  if (!ids.length || !semestre) return mapa;
+  const { rows } = await db.query(
+    `SELECT d.docente_id, p.id, p.titulo, p.tipo, p.estado, CASE WHEN p.docente_responsable_id = d.docente_id THEN 'responsable' ELSE 'colaborador' END AS rol
+       FROM unnest($1::int[]) AS d(docente_id)
+       JOIN proyectos p ON (p.docente_responsable_id = d.docente_id OR EXISTS (SELECT 1 FROM proyecto_docentes pd WHERE pd.proyecto_id = p.id AND pd.docente_id = d.docente_id))
+      WHERE ${sqlIniciativaConActividad("p", "$2")}
+      ORDER BY d.docente_id, p.fecha_inicio, p.id`,
+    [ids, semestre]
+  );
+  for (const p of rows) mapa.get(Number(p.docente_id))?.push({ id: Number(p.id), titulo: p.titulo, tipo: p.tipo, estado: p.estado, rol: p.rol });
+  return mapa;
+}
+
+/** Map entregable → { ultima_aprobacion, ultima_reapertura } desde entregable_eventos (fiabilidad del histórico). */
+export async function cargarEventos(db, entregableIds) {
+  const ids = [...new Set([...entregableIds].filter((v) => v != null).map(Number))];
+  if (!ids.length) return new Map();
+  const { rows } = await db.query(
+    `SELECT entregable_id,
+            MAX(creado_en) FILTER (WHERE estado_nuevo = 'aprobado') AS ultima_aprobacion,
+            MAX(creado_en) FILTER (WHERE estado_anterior = 'aprobado' AND estado_nuevo IS DISTINCT FROM 'aprobado') AS ultima_reapertura
+       FROM entregable_eventos WHERE entregable_id = ANY($1::int[]) GROUP BY entregable_id`,
+    [ids]
+  );
+  const iso = (v) => (v ? new Date(v).toISOString() : null);
+  return new Map(rows.map((e) => [Number(e.entregable_id), { ultima_aprobacion: iso(e.ultima_aprobacion), ultima_reapertura: iso(e.ultima_reapertura) }]));
+}
+
 export async function cargarDesempeno(db, vista, { flujo = false, contexto = {} } = {}) {
   const items = vista?.items ?? [];
   const hoy = vista?.hoy ?? hoyBogota();
@@ -375,30 +440,71 @@ export async function cargarDesempeno(db, vista, { flujo = false, contexto = {} 
   const docenteId = Number(vista?.docente?.id);
   // Sin matriz en el semestre consultado (o el grupo vigente es de otro semestre) no hay metas: nunca se usan las del grupo vigente.
   const grupoId = !contexto.sin_matriz && vista?.docente?.grupo_id != null ? Number(vista.docente.grupo_id) : null;
-  const ids = [...new Set(items.map((i) => i.entregable_id).filter((v) => v != null))];
-  const [grupo, iniciativas, eventos] = await Promise.all([
-    grupoId
-      ? db.query(`SELECT id, nombre, semestre, horas_totales, num_proyectos, num_actividades, num_convenios_nuevos, num_convenios_dinamizados FROM grupos_matriz WHERE id = $1`, [grupoId]).then((r) => r.rows[0] ?? null)
-      : null,
-    semestre && docenteId
-      ? db.query(
-          `SELECT p.id, p.titulo, p.tipo, p.estado, CASE WHEN p.docente_responsable_id = $1 THEN 'responsable' ELSE 'colaborador' END AS rol
-             FROM proyectos p
-            WHERE (p.docente_responsable_id = $1 OR EXISTS (SELECT 1 FROM proyecto_docentes pd WHERE pd.proyecto_id = p.id AND pd.docente_id = $1))
-              AND ${sqlIniciativaConActividad("p", "$2")}
-            ORDER BY p.fecha_inicio, p.id`,
-          [docenteId, semestre]
-        ).then((r) => r.rows.map((p) => ({ id: Number(p.id), titulo: p.titulo, tipo: p.tipo, estado: p.estado, rol: p.rol })))
-      : [],
-    ids.length
-      ? db.query(
-          `SELECT entregable_id,
-                  MAX(creado_en) FILTER (WHERE estado_nuevo = 'aprobado') AS ultima_aprobacion,
-                  MAX(creado_en) FILTER (WHERE estado_anterior = 'aprobado' AND estado_nuevo IS DISTINCT FROM 'aprobado') AS ultima_reapertura
-             FROM entregable_eventos WHERE entregable_id = ANY($1::int[]) GROUP BY entregable_id`,
-          [ids]
-        ).then((r) => new Map(r.rows.map((e) => [Number(e.entregable_id), { ultima_aprobacion: e.ultima_aprobacion ? new Date(e.ultima_aprobacion).toISOString() : null, ultima_reapertura: e.ultima_reapertura ? new Date(e.ultima_reapertura).toISOString() : null }])))
-      : new Map(),
+  const [grupos, iniciativas, eventos] = await Promise.all([
+    grupoId ? cargarGrupos(db, [grupoId]) : new Map(),
+    semestre && docenteId ? cargarIniciativas(db, [docenteId], semestre) : new Map(),
+    cargarEventos(db, items.map((i) => i.entregable_id)),
   ]);
-  return armarDesempeno({ items, calendario, hoy, grupo, iniciativas, eventos, flujo, contexto });
+  return armarDesempeno({ items, calendario, hoy, grupo: grupoId ? grupos.get(grupoId) ?? null : null, iniciativas: iniciativas.get(docenteId) ?? [], eventos, flujo, contexto });
+}
+
+/**
+ * Fase 7 · Vista de matriz de un docente para /admin (antes loadAdminMatrix en routes/admin.js): perfiles con alcance, solo el semestre
+ * activo; administración y coordinación, ?semestre= con el historial de grupos. La usan la ruta de desempeño y el reporte individual.
+ */
+export async function cargarVistaAdmin(db, docenteId, { query = {}, alcance = null, semestreActivo = null } = {}) {
+  const hoy = hoyBogota();
+  let codigo = leerSemestreParam(query);
+  if (!codigo && alcance?.global === false) codigo = alcance.semestre ?? (semestreActivo ? await semestreActivo(db) : null);
+  const sem = codigo ? await resolverSemestre(db, codigo) : null;
+  const [entry] = await loadMatrixForDocentes(db, { docenteId, semestre: sem?.codigo ?? null, hoy });
+  if (entry) return { ...entry, hoy, semestre_consultado: sem?.codigo ?? entry.docente?.semestre ?? null };
+  if (!sem) return null;
+  const existe = await db.query(`SELECT 1 FROM usuarios WHERE id = $1 AND rol = 'docente'`, [docenteId]);
+  if (existe.rowCount === 0) return null;
+  return { docente: { id: docenteId, semestre: null }, calendario: sem.calendario, items: [], hoy, semestre_consultado: sem.codigo, sin_matriz: true };
+}
+
+/** Bloque `periodo` de las vistas de matriz de /admin (Fase 5). */
+export const periodoAdmin = (vista) => ({
+  semestre: vista.semestre_consultado ?? null,
+  sin_matriz: vista.sin_matriz === true,
+  motivo: vista.sin_matriz ? `El docente no tiene matriz asignada en el semestre ${vista.semestre_consultado}.` : null,
+});
+
+/**
+ * Fase 7 · Desempeño de un docente para /admin (ruta de desempeño, reporte individual y su exportación): MISMO servicio que el panel del
+ * docente, en solo lectura, más la identificación del docente (nombre, programa y escuela VIGENTES, grupo del semestre consultado).
+ */
+export async function desempenoAdminDocente(db, docenteId, { query = {}, alcance = null, semestreActivo, flujo = false } = {}) {
+  const vista = await cargarVistaAdmin(db, docenteId, { query, alcance, semestreActivo });
+  if (!vista) return null;
+  const activo = await semestreActivo(db);
+  const sinMatriz = vista.sin_matriz === true || (vista.items.length === 0 && vista.docente?.grupo_id == null);
+  const [datos, ident] = await Promise.all([
+    cargarDesempeno(db, vista, {
+      flujo,
+      contexto: { historico: vista.semestre_consultado != null && vista.semestre_consultado !== activo, solo_lectura: true, sin_matriz: sinMatriz, motivo: sinMatriz ? periodoAdmin(vista).motivo ?? "El docente no tiene matriz asignada." : null },
+    }),
+    db.query(
+      `SELECT u.id, u.nombre, u.apellido, u.estado, p.id AS programa_id, p.nombre AS programa, e.id AS escuela_id, e.nombre AS escuela
+         FROM usuarios u LEFT JOIN programas p ON p.id = u.programa_id LEFT JOIN escuelas e ON e.id = p.escuela_id
+        WHERE u.id = $1`,
+      [docenteId]
+    ).then((r) => r.rows[0] ?? null),
+  ]);
+  return {
+    ...datos,
+    periodo: periodoAdmin(vista),
+    docente: ident
+      ? {
+          id: Number(ident.id), nombre: [ident.nombre, ident.apellido].filter(Boolean).join(" ").trim(), estado: ident.estado,
+          programa: ident.programa_id ? { id: Number(ident.programa_id), nombre: ident.programa } : null,
+          escuela: ident.escuela_id ? { id: Number(ident.escuela_id), nombre: ident.escuela } : null,
+          // El programa y la escuela no se versionan: son los VIGENTES aunque se consulte un semestre anterior (docs/REPORTES_INSTITUCIONALES_Y_DOCENTES.md §10).
+          clasificacion: "vigente",
+          grupo: datos.contexto?.grupo ?? null,
+        }
+      : null,
+  };
 }

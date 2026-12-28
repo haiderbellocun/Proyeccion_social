@@ -42,18 +42,25 @@ export function responderError(res, error, contexto) {
 const DIA_MS = 24 * 60 * 60 * 1000;
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+// Fase 7 (rendimiento, sin cambio de resultado): un único formateador y memoria acotada de instantes ya convertidos. Construir un
+// Intl.DateTimeFormat por llamada dominaba el tiempo de los reportes (miles de cortes × entregables). La conversión es pura.
+const FORMATO_BOGOTA = new Intl.DateTimeFormat("en-CA", { timeZone: ZONA_HORARIA, year: "numeric", month: "2-digit", day: "2-digit" });
+const MEMO_FECHA = new Map();
+const MEMO_MAX = 50000;
+
 /** Fecha civil (YYYY-MM-DD) de un instante en America/Bogota. */
 export function fechaBogota(instante = new Date()) {
   const d = instante instanceof Date ? instante : new Date(instante);
-  if (Number.isNaN(d.getTime())) return null;
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: ZONA_HORARIA,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(d);
-  const get = (t) => parts.find((p) => p.type === t).value;
-  return `${get("year")}-${get("month")}-${get("day")}`;
+  const t = d.getTime();
+  if (Number.isNaN(t)) return null;
+  const memo = MEMO_FECHA.get(t);
+  if (memo !== undefined) return memo;
+  const parts = FORMATO_BOGOTA.formatToParts(d);
+  const get = (k) => parts.find((p) => p.type === k).value;
+  const r = `${get("year")}-${get("month")}-${get("day")}`;
+  if (MEMO_FECHA.size >= MEMO_MAX) MEMO_FECHA.clear();
+  MEMO_FECHA.set(t, r);
+  return r;
 }
 
 export const hoyBogota = (ahora = new Date()) => fechaBogota(ahora);
@@ -660,6 +667,30 @@ function acumuladoAlCorte(items, corte) {
   }
   return { aprobados, reportados, esperados, sinFecha };
 }
+
+/**
+ * Fase 7 · Cumplimiento canónico (exigibles aprobados ÷ exigibles, misma definición que calcularMetricas) evaluado en un corte PASADO con la
+ * regla de acumuladoAlCorte: exigible = fecha límite <= corte (esExigible); aprobado al corte = aprobado hoy con fecha de aprobación <= corte.
+ * En el corte de hoy coincide con calcularMetricas().indicadores.cumplimiento_pct (lo verifican las pruebas). Sin fórmulas nuevas.
+ */
+export function cumplimientoAlCorte(items, corte) {
+  let exigibles = 0;
+  let aprobados = 0;
+  let sinFecha = 0;
+  for (const i of items) {
+    if (!esExigible(i, corte)) continue;
+    exigibles += 1;
+    const f = i.aprobado_en ?? i.revisado_en;
+    if (i.clasificacion.aprobado && (!f || fechaBogota(f) <= corte)) {
+      aprobados += 1;
+      if (!f) sinFecha += 1;
+    }
+  }
+  return { exigibles, exigibles_aprobados: aprobados, cumplimiento_pct: pctONull(aprobados, exigibles), sin_evidencia_temporal: sinFecha };
+}
+
+/** Fase 7 · Corte de la semana `w` (fin de semana, u hoy si está en curso) y si es futura. Expone corteDeSemana sin cambiarla. */
+export const corteSemana = (calendario, w, hoy = hoyBogota()) => corteDeSemana(calendario, w, hoy);
 
 /** Serie semanal acumulada para TODAS las semanas del calendario (no solo las que tienen entregables). */
 export function evolucionAcumulada(items, { calendario, hoy = hoyBogota() } = {}) {

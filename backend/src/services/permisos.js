@@ -52,7 +52,8 @@ export const PERMISOS = Object.freeze({
   // solo en el semestre activo, sin alterar aprobados y auditadas en entregable_eventos. Las plantillas globales siguen siendo del admin.
   "fechas.modificar": ["admin", "coordinacion", "gestor"],
   "entregables.modificar": ["admin", "coordinacion", "gestor"],
-  // Exportaciones: hoy no existe ningún endpoint de exportación; la regla queda declarada para cuando exista.
+  // Fase 7: reportes institucionales (consulta y exportación). Mismos perfiles que la regla declarada desde la fase 3 (sin ampliar):
+  // gestor y analista ven solo a sus docentes asignados del semestre activo; el pasante no accede a consolidados.
   "reportes.exportar": ["admin", "coordinacion", "gestor", "analista"],
   // Operaciones del sistema
   "usuarios.gestionar": ["admin"],
@@ -117,6 +118,7 @@ export const RUTAS_ADMIN = [
   R("POST", /^\/reportes-revision\/[^/]+\/reabrir$/, "revision.decidir"),
   R("GET", /^\/proyectos$/, "iniciativas.consultar"),
   R("GET", /^\/proyectos\/[^/]+\/docentes$/, "iniciativas.consultar"),
+  R("GET", /^\/informes(\/(semanal|exportar))?$/, "reportes.exportar"),
   R("GET", /^\/(dashboard|metricas|indicadores-grupo|avance-consolidado)$/, "panel.global"),
   R("GET", /^\/grupos-matriz\/[^/]+\/resumen$/, "panel.global"),
   R("GET", /^\/responsables(\/.*)?$/, "responsables.consultar"),

@@ -90,6 +90,8 @@ export interface Meta {
 }
 
 export interface Desempeno {
+  /** Fase 7 (solo /admin): identificación del docente; escuela y programa VIGENTES (no se versionan). */
+  docente?: { id: number; nombre: string; estado: string; programa: { id: number; nombre: string } | null; escuela: { id: number; nombre: string } | null; clasificacion: "vigente"; grupo: { id: number; nombre: string } | null } | null;
   /** Periodo de la vista (igual que /matriz, fase 5). */
   periodo?: { coincide?: boolean; semestre?: string | null; motivo?: string | null } | null;
   version: number;
