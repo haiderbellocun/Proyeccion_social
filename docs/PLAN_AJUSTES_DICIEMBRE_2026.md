@@ -237,6 +237,7 @@ Se conserva la numeración original de las fases. Las fases 0 a 7 están cerrada
 |---|---|---|
 | 8 | **Aplazada** por dependencia de información institucional (ni completada ni cancelada) | Carga de la base real de docentes con escuela, programa y enlace de Drive (REQ-07 y la carga de enlaces de REQ-08). Sin la información institucional definitiva de docentes no puede ejecutarse |
 | 9 | **Aplazada** por dependencia de información institucional (ni completada ni cancelada) | Carga masiva inicial de grupos, metas, entregables y fechas del periodo (REQ-09). Depende de los formatos diligenciados de grupos, metas y entregables, y de la fase 8 |
+| 7.1 | **Hito (no es una fase)**: despliegue para validación institucional. Primera etapa (diagnóstico, imagen local y plan) hecha; despliegue pendiente de autorización | `docs/DESPLIEGUE_PILOTO_VALIDACION_F7.md`. Mismo servicio y enlace, imagen `piloto-f7-20261228-ab4ac0e`. Bloqueos: acceso anónimo de administración (decisión de acceso) y reautenticación de `gcloud` |
 | 10 | Siguiente fase de desarrollo. **No iniciada**: requiere autorización | Su alcance se definirá en la solicitud de inicio |
 | 11 | Pendiente | Auditoría integral y validación final del sistema |
 
