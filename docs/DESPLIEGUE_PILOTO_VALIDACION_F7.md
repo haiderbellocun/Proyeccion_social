@@ -459,3 +459,157 @@ Cada prueba se hace en 1440 px y en 390 px (móvil). Resultado: OK, Falla u Obse
 5. Flujo docente → pasante → analista validado con el flujo activo solo en el piloto.
 6. Sin correos enviados, sin datos reales, sin cambios en SIPRA, IAM (salvo el autorizado para el acceso), CPU, memoria ni Cloud SQL.
 7. Revisión anterior registrada y reversión probada en papel.
+
+## 15. Segunda etapa (28-dic-2026): inspección completada y despliegue DETENIDO
+
+La autorización de la segunda etapa exige detener el despliegue si existe acceso indebido a SIPRA desde el piloto. Se cumple esa condición. **No se publicó la imagen, no se creó ninguna revisión, no se tocó el tráfico, no se hizo respaldo y no se aplicó fase31.**
+
+### 15.1 Infraestructura real (lectura)
+
+| Elemento | Valor |
+|---|---|
+| Revisión activa (punto de reversión) | **`proysocial-piloto-00020-sow`**, 100 % del tráfico, etiqueta `pruebas`, creada el 07-dic-2026 |
+| Imagen desplegada | `…/proysocial:nueve-perfiles-78488e2`. No es `integraciones-5502be8`, como se había supuesto en el §3.1 |
+| Otras etiquetas de tráfico (0 %) | `demo` (00005), `motion` (00010), `selector` (00012), `conexion` (00014), `tarjetas` (00015) y `publico` (00017) |
+| Cuenta de servicio | `806151784585-compute@developer.gserviceaccount.com`, la cuenta por omisión de Compute |
+| Recursos | 1 CPU, 512 Mi, concurrencia 10, timeout 300 s, `maxScale` 1 por revisión, *startup CPU boost*, puerto 8080 |
+| Cloud SQL | `it-fab-contenido-edu-3:us-east1:proysocial-piloto-sql`, por socket `/cloudsql/…` |
+| Variables | `NODE_ENV=production`, `PGHOST=/cloudsql/…`, `PGPORT=5432`, `PGDATABASE=proysocial_piloto`, `PGUSER=proysocial_app`, `DEV_LOGIN_ENABLED=false`, `EMAIL_ENABLED=false`, `DEMO_ENABLED=true`, `DEMO_PRUEBAS_PUBLICAS=true` |
+| Secretos | `PGPASSWORD` ← `proysocial-piloto-db-password:4`; `JWT_SECRET` ← `proysocial-piloto-jwt-secret:latest`; `DEMO_ACCESS_KEY` ← `proysocial-piloto-demo-key:latest` |
+| IAM del servicio | `roles/run.invoker` a `allUsers`; *ingress* `all` |
+| Migraciones (por código) | Entre `78488e2` y `7d9b6a0` la única migración nueva es fase31. El estado real **no se pudo verificar** (§15.3) |
+
+### 15.2 Aislamiento de SIPRA
+
+| Comprobación | Resultado |
+|---|---|
+| Bases de la instancia | `postgres`, `sipra`, `proysocial_piloto` |
+| `proysocial_app` → `sipra` | **Denegado** (`42501 permission denied for database "sipra"`): `CONNECT` revocado a `PUBLIC` |
+| `proysocial_app` | Sin superusuario, `CREATEDB`, `CREATEROLE` ni `BYPASSRLS`; miembro de `proysocial_runtime` |
+| `proysocial_migrator` | Miembro de `cloudsqlsuperuser`, con `CONNECT` a `sipra` (por esa pertenencia). No lo usa la aplicación en ejecución, solo quien migra |
+| Datos reales en `proysocial_piloto` | 9 usuarios, todos `@proysocial.local` y sin Google |
+| Correo | `EMAIL_ENABLED=false` y sin SMTP configurado |
+| **Identidad de ejecución** | **HALLAZGO BLOQUEANTE**: la cuenta del piloto es la misma que usan `sipra-api-dev` y `sipra-web-dev`, y tiene `roles/secretmanager.secretAccessor` sobre **todos** los secretos de SIPRA: `sipra-db-password`, `sipra-migrator-db-password`, `sipra-jwt`, `sipra-oidc-client-secret`, `sipra-openai-api-key`, `sipra-aws-access-key-id`, `sipra-aws-secret-access-key` y `sipra-contingencia-s3-pii` |
+| Roles de esa cuenta en el proyecto | `artifactregistry.writer`, `cloudsql.editor`, `iam.serviceAccountUser`, `logging.logWriter` y `run.developer` |
+
+**Por qué bloquea:**
+- El piloto es público, con administración anónima por decisión expresa.
+- Cualquier ejecución de código en su contenedor, por una vulnerabilidad de la aplicación o de una dependencia, obtendría del servidor de metadatos un token de esa cuenta.
+- Con ese token podría leer las credenciales de base de datos de SIPRA, sus claves de AWS y de OpenAI, y el secreto de contingencia S3 con PII. También podría administrar Cloud Run y Cloud SQL en el proyecto.
+- La aplicación no usa esos permisos, pero tenerlos es un acceso indebido potencial a SIPRA desde el piloto.
+- El riesgo ya existe con la revisión actual. El despliegue no lo crea, pero lo prolongaría con código nuevo.
+
+**Corrección (requiere autorización de IAM; no ejecutada):**
+1. Usar una cuenta de ejecución propia del piloto, como ya tiene `proysocial-integraciones-piloto` (`proysocial-integ-piloto-run@…`). Por ejemplo `proysocial-piloto-run`, con:
+   - `roles/cloudsql.client`;
+   - `roles/secretmanager.secretAccessor` solo sobre `proysocial-piloto-db-password`, `proysocial-piloto-jwt-secret` y `proysocial-piloto-demo-key`;
+   - `roles/logging.logWriter`.
+2. Desplegar la revisión nueva con `--service-account proysocial-piloto-run@it-fab-contenido-edu-3.iam.gserviceaccount.com`. Así **no se modifica el acceso de SIPRA**: SIPRA sigue con su cuenta y sus permisos.
+3. Comandos a autorizar:
+
+```bat
+gcloud iam service-accounts create proysocial-piloto-run --project %PROJECT% --display-name "ProySocial piloto (ejecucion)"
+set SA_RUN=proysocial-piloto-run@%PROJECT%.iam.gserviceaccount.com
+gcloud projects add-iam-policy-binding %PROJECT% --member serviceAccount:%SA_RUN% --role roles/cloudsql.client --condition=None
+gcloud projects add-iam-policy-binding %PROJECT% --member serviceAccount:%SA_RUN% --role roles/logging.logWriter --condition=None
+for %s in (proysocial-piloto-db-password proysocial-piloto-jwt-secret proysocial-piloto-demo-key) do gcloud secrets add-iam-policy-binding %s --project %PROJECT% --member serviceAccount:%SA_RUN% --role roles/secretmanager.secretAccessor
+gcloud iam service-accounts add-iam-policy-binding %SA_RUN% --project %PROJECT% --member user:<cuenta que despliega> --role roles/iam.serviceAccountUser
+```
+
+   Y en el §9.6, añadir `--service-account %SA_RUN%`.
+4. Retirar el acceso de la cuenta por omisión a los secretos `proysocial-piloto-*` es opcional. Sus permisos sobre SIPRA son decisión de SIPRA y aquí no se tocan.
+
+### 15.3 Segundo bloqueo: credencial del migrador
+
+- No existe un secreto con la contraseña de `proysocial_migrator`. En los hitos anteriores se introducía de forma interactiva.
+- Sin ella no se pueden ejecutar `migrate.js --verificar`, porque `proysocial_app` no lee `schema_migrations`, ni el `pg_dump` completo, ni fase31.
+- **Propuesta** para que el asistente no vea la contraseña: crear de forma temporal `%APPDATA%\postgresql\pgpass.conf` con la línea `127.0.0.1:55433:proysocial_piloto:proysocial_migrator:<contraseña>`. La leen `pg_dump` y `node-postgres`. Se borra al terminar.
+
+### 15.4 Imagen
+
+- La imagen `piloto-f7-20261228-ab4ac0e` (`sha256:e38a28a2…`) corresponde al código del SHA definitivo **`7d9b6a0`**. `ab4ac0e..7d9b6a0` solo cambia `docs/`, que `.dockerignore` excluye.
+- Sigue solo en local; no se publicó.
+
+### 15.5 Acciones de lectura realizadas
+
+- `gcloud run services describe` y `get-iam-policy`, `gcloud run revisions list` y `gcloud run services list`;
+- `gcloud projects get-iam-policy` (filtrado);
+- `gcloud sql databases list` y `gcloud sql users list`;
+- `gcloud secrets list` y `get-iam-policy` (sin leer valores de SIPRA);
+- conexión de lectura como `proysocial_app` mediante el proxy en el puerto 55433, con la contraseña leída del secreto del piloto sin imprimirla. El proxy se detuvo al terminar.
+
+Nada se modificó.
+
+## 16. Tercera etapa (28-dic-2026): avance y bloqueos
+
+### 16.1 Hecho
+
+| Paso | Resultado |
+|---|---|
+| Cuenta `proysocial-piloto-run@it-fab-contenido-edu-3.iam.gserviceaccount.com` | Ya existía, sin claves gestionadas por usuario. Tenía `secretAccessor` en `proysocial-piloto-db-password` y `proysocial-piloto-jwt-secret` |
+| `secretAccessor` en `proysocial-piloto-demo-key` | **Concedido** |
+| Acceso efectivo a secretos | Solo los tres `proysocial-piloto-*`. Ninguno de SIPRA, de integraciones ni del migrador. Sin roles en el proyecto |
+| `roles/logging.logWriter` | No concedido: no hace falta, porque Cloud Run recoge `stdout` y `stderr` sin ese rol |
+| Secreto `proysocial-piloto-migrator-password` | Existe, con 1 versión habilitada creada por el usuario. Sin vinculaciones propias. El análisis IAM a nivel de proyecto no encuentra a nadie con `versions.access`. A nivel de la carpeta `584492645505` solo tiene acceso el grupo humano `gcp-fab-contenido-editor@` (`secretmanager.admin`). La cuenta Compute no tiene acceso en ningún nivel verificable. La carpeta `763750226669` y la organización no se pudieron analizar (sin permiso) |
+| Imagen | Publicada: `us-east1-docker.pkg.dev/it-fab-contenido-edu-3/proysocial-piloto/proysocial:piloto-f7-20261228-ab4ac0e`, digest **`sha256:e38a28a2429001c20698faaa2a97f4534258cf8036b5332ebff9c148fd02bce3`**. Etiqueta nueva; no se sobrescribió ninguna. `ab4ac0e..7d9b6a0` solo cambia `docs/` |
+
+### 16.2 Bloqueos (sin revisión nueva, sin tráfico, sin respaldo ni migración)
+
+1. **Permiso para conceder `roles/cloudsql.client`.**
+   - `desarrollofabrica@cun.edu.co` no tiene `resourcemanager.projects.setIamPolicy`.
+   - Cloud SQL no admite IAM por instancia: el rol solo se concede en el proyecto.
+   - Sin él, la revisión con la cuenta nueva no puede conectarse a la base y no arrancaría.
+   - Lo debe ejecutar un administrador IAM del proyecto:
+
+     ```bat
+     gcloud projects add-iam-policy-binding it-fab-contenido-edu-3 --member serviceAccount:proysocial-piloto-run@it-fab-contenido-edu-3.iam.gserviceaccount.com --role roles/cloudsql.client --condition=None
+     ```
+
+2. **`actAs` sobre la cuenta nueva.**
+   - La política IAM de `proysocial-piloto-run` está vacía.
+   - Para desplegar con ella, `desarrollofabrica@cun.edu.co` necesita `iam.serviceAccounts.actAs`. No se puede comprobar sin desplegar: Policy Troubleshooter está deshabilitado.
+   - Si no lo hereda, hay que concederlo, con autorización:
+
+     ```bat
+     gcloud iam service-accounts add-iam-policy-binding proysocial-piloto-run@it-fab-contenido-edu-3.iam.gserviceaccount.com --project it-fab-contenido-edu-3 --member user:desarrollofabrica@cun.edu.co --role roles/iam.serviceAccountUser
+     ```
+
+3. **`pgpass.conf` mal escapado.**
+   - El archivo está bien formado: `127.0.0.1:55433:proysocial_piloto:proysocial_migrator`, sin BOM ni CRLF.
+   - Pero la contraseña contiene `:` y `\` sin escapar. En `pgpass.conf` se escriben como `\:` y `\\`. libpq y node-postgres cortan la contraseña en el primer `:`.
+   - El intento de autenticación falló a las **15:20:16 UTC**. Fue un solo intento y no se repitió.
+
+### 16.3 Auditoría de `proysocial_migrator` (lectura)
+
+- Rol con `CREATEDB` y `CREATEROLE`, miembro de `cloudsqlsuperuser`, sin `SUPERUSER` ni `BYPASSRLS`, sin caducidad.
+- Dueño de los 122 objetos de `public` y de los privilegios por omisión (tablas, secuencias y funciones).
+- Tiene `CONNECT` a `sipra` por pertenecer a `cloudsqlsuperuser`. Ningún proceso automatizado lo usa (§15). No se cambió nada.
+- La auditoría completa desde dentro de la base queda pendiente hasta autenticar.
+
+### 16.4 Intentos fallidos de `proysocial_migrator` (solo metadatos)
+
+| Fecha (UTC) | Intentos | Base y origen | Correlación disponible |
+|---|---|---|---|
+| 30-nov 13:14 | 3 en 18 s | `proysocial_piloto`, `[local]` (proxy o conector), `pg_hba` línea 37 | Fuera de la retención de auditoría |
+| 07-dic 14:00–14:38 | 6 | Ídem | Coincide con el despliegue de nueve perfiles: revisiones 00019 (14:19) y 00020 (14:48) creadas ese día con migración y siembra. Hubo un inicio de sesión correcto después, porque la siembra se aplicó |
+| 11-dic 15:58–16:24 | 4 | Ídem | Fuera de la retención de auditoría |
+| 28-dic 15:06:52 | 1 | Ídem, `pg_hba` línea 40 | Sin registro de certificado efímero en esa ventana. Anterior a cualquier conexión del asistente como migrador. Posterior al restablecimiento manual de la contraseña |
+| 28-dic 15:20:16 | 1 | Ídem, línea 40 | **Del asistente** (`pgpass.conf` mal escapado) |
+
+- Todos los intentos se dirigen a `proysocial_piloto` por el proxy o el conector, con autenticación IAM previa del certificado. No hay intentos desde IP de Internet: `[local]`.
+- Llegan en ráfagas de minutos en días de trabajo manual conocido.
+- Los registros no permiten identificar a la persona: la auditoría de `GenerateEphemeralCert` no cubre esas fechas y `log_connections` está apagado. **No se concluye** si fueron errores de tecleo legítimos ni si fue un ataque.
+- El cambio de la línea 37 a la 40 de `pg_hba` es interno de Cloud SQL. No se puede interpretar más con los datos disponibles.
+
+## 17. Estado de Cloud Run al cierre del 28-dic-2026 (lectura)
+
+| Elemento | Estado |
+|---|---|
+| Revisión F7 | **`proysocial-piloto-00022-naz`**, creada el 28-dic-2026 a las 15:31 UTC fuera de este asistente. Etiqueta `fase7` y **100 % del tráfico principal** |
+| Imagen de 00022-naz | `…/proysocial@sha256:55d93a62…`, el manifiesto `linux/amd64` del índice `piloto-f7-20261228-ab4ac0e` (`sha256:e38a28a2…`). Es el código aprobado de la fase 7 (`ab4ac0e`) |
+| Cuenta de 00022-naz | **`806151784585-compute@developer.gserviceaccount.com`**, la cuenta Compute compartida con SIPRA. El riesgo del §15.2 sigue activo en la revisión que sirve el enlace principal |
+| Configuración de 00022-naz | Igual que 00020-sow: 1 CPU, 512 Mi, concurrencia 10, `maxScale` 1, misma conexión Cloud SQL, mismas variables y secretos. Sin `PROYSOCIAL_FLUJO_PREAPROBACION` |
+| Revisión anterior | `proysocial-piloto-00020-sow`, con etiqueta `pruebas` y 0 % (cuenta Compute) |
+| Etiquetas antiguas con cuenta Compute | `demo` (00005), `motion` (00010), `selector` (00012), `conexion` (00014), `tarjetas` (00015), `publico` (00017), `pruebas` (00020) y `fase7` (00022). Todas son accesibles por su URL etiquetada |
+| `proysocial-piloto-run` | Acceso solo a los tres secretos del piloto. **Sigue sin `roles/cloudsql.client`**: una revisión con esa cuenta no podría conectarse a Cloud SQL |
+| fase31 | No verificado por el asistente: no se aplicó desde aquí |
